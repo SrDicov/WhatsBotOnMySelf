@@ -58,6 +58,7 @@ type Voz struct{}
 
 // Commands cumple core.Addon.
 func (Voz) Commands() []string { return []string{"voz", "tts"} }
+func (Voz) IsHeavy() bool      { return true }
 
 // Handle replica el flujo del addon original.
 func (Voz) Handle(ctx *core.Context) error {

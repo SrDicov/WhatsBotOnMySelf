@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -32,6 +34,49 @@ type backgroundEntry struct {
 	fn   BackgroundFunc
 }
 
+const defaultHeavyConcurrency = 1
+
+// heavySem limita los comandos pesados que corren a la vez. Es global para
+// que varios routers no puedan duplicar el trabajo en el mismo proceso.
+// Se reconfigura al crear un router (BOT_HEAVY_CONCURRENCY, por defecto 1).
+var (
+	heavySemMu sync.RWMutex
+	heavySem   = make(chan struct{}, defaultHeavyConcurrency)
+)
+
+// heavyConcurrency lee BOT_HEAVY_CONCURRENCY; valores inválidos caen a 1.
+func heavyConcurrency() int {
+	raw := strings.TrimSpace(os.Getenv("BOT_HEAVY_CONCURRENCY"))
+	if raw == "" {
+		return defaultHeavyConcurrency
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		slog.Warn("BOT_HEAVY_CONCURRENCY inválido, se usa 1", "valor", raw)
+		return defaultHeavyConcurrency
+	}
+	return n
+}
+
+// configureHeavySem reemplaza el semáforo antes de despachar comandos.
+// Llamarlo mientras hay comandos en vuelo rompería la exclusión mutua.
+func configureHeavySem(n int) {
+	if n < 1 {
+		n = defaultHeavyConcurrency
+	}
+	heavySemMu.Lock()
+	heavySem = make(chan struct{}, n)
+	heavySemMu.Unlock()
+}
+
+// heavySemaphore devuelve el semáforo vigente bajo lectura.
+func heavySemaphore() chan struct{} {
+	heavySemMu.RLock()
+	sem := heavySem
+	heavySemMu.RUnlock()
+	return sem
+}
+
 // Router mantiene el registro de addons y enruta mensajes.
 type Router struct {
 	mu        sync.RWMutex
@@ -56,6 +101,7 @@ func NewRouter(prefixes func() []string) *Router {
 	if prefixes == nil {
 		prefixes = func() []string { return config.DefaultPrefixes }
 	}
+	configureHeavySem(heavyConcurrency())
 	return &Router{
 		addons:   make(map[string]Addon),
 		started:  make(map[Addon]bool),
@@ -156,7 +202,11 @@ func (r *Router) Lookup(command string) (Addon, bool) {
 	return a, ok
 }
 
-// Dispatch ejecuta el addon correspondiente al comando del Context.
+// Dispatch encola el addon correspondiente en su propia goroutine. Solo se
+// devuelve un error de forma síncrona para comando desconocido; el resultado
+// de Handle (y sus panics) se atienden dentro de la goroutine, sin bloquear el
+// worker de mensajes. El ctx se copia para que el llamador no pueda mutarlo
+// mientras el addon lo usa.
 func (r *Router) Dispatch(ctx *Context) error {
 	if ctx == nil {
 		return nil
@@ -165,7 +215,56 @@ func (r *Router) Dispatch(ctx *Context) error {
 	if !ok {
 		return ErrUnknownCommand
 	}
-	return addon.Handle(ctx)
+	snapshot := *ctx
+	go r.runAddon(&snapshot, addon)
+	return nil
+}
+
+// runAddon ejecuta un comando aislado: limita los pesados con el semáforo,
+// captura panics con stack y reacciona con ❌ ante cualquier fallo.
+func (r *Router) runAddon(ctx *Context, addon Addon) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r.logger().Error("panic en addon", "comando", ctx.Command,
+				"panic", rec, "stack", string(debug.Stack()))
+			r.react(ctx, "❌")
+		}
+	}()
+
+	if heavy, ok := addon.(HeavyAddon); ok && heavy.IsHeavy() {
+		sem := heavySemaphore()
+		select {
+		case sem <- struct{}{}:
+		default:
+			// Ya hay un comando pesado corriendo: avisamos y esperamos turno.
+			r.react(ctx, "🕒")
+			sem <- struct{}{}
+		}
+		defer func() { <-sem }()
+	}
+
+	if err := addon.Handle(ctx); err != nil {
+		r.logger().Error("error en addon", "comando", ctx.Command, "error", err)
+		r.react(ctx, "❌")
+	}
+}
+
+// logger devuelve el logger del router, con fallback seguro.
+func (r *Router) logger() *slog.Logger {
+	if r.Logger == nil {
+		return slog.Default()
+	}
+	return r.Logger
+}
+
+// react reacciona con un emoji y solo avisa si la propia reacción falla.
+func (r *Router) react(ctx *Context, emoji string) {
+	if ctx == nil {
+		return
+	}
+	if err := ctx.React(emoji); err != nil {
+		r.logger().Warn("no se pudo reaccionar al comando", "emoji", emoji, "error", err)
+	}
 }
 
 // ExtractText replica la extracción de texto de index.js: conversación,
@@ -278,14 +377,8 @@ func (r *Router) ProcessMessage(msg *events.Message) {
 		return
 	}
 
-	if err := r.Dispatch(ctx); err != nil {
-		if errors.Is(err, ErrUnknownCommand) {
-			return
-		}
-		r.Logger.Error("error en addon", "comando", parsed.Command, "error", err)
-		if reactErr := ctx.React("❌"); reactErr != nil {
-			r.Logger.Warn("no se pudo reaccionar con ❌", "error", reactErr)
-		}
+	if err := r.Dispatch(ctx); err != nil && !errors.Is(err, ErrUnknownCommand) {
+		r.Logger.Error("error al despachar comando", "comando", parsed.Command, "error", err)
 	}
 }
 

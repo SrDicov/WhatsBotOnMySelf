@@ -109,6 +109,7 @@ type Stickers struct{}
 
 // Commands cumple core.Addon.
 func (Stickers) Commands() []string { return []string{"st", "sticker", "s"} }
+func (Stickers) IsHeavy() bool      { return true }
 
 // Handle replica el handler original, incluido el modo colección ('a').
 func (Stickers) Handle(ctx *core.Context) error {

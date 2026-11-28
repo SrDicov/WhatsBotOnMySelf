@@ -26,6 +26,7 @@ type Resume struct{}
 
 // Commands cumple core.Addon.
 func (Resume) Commands() []string { return []string{"resu"} }
+func (Resume) IsHeavy() bool      { return true }
 
 var (
 	resumeHTTP        = &http.Client{Timeout: 120 * time.Second}

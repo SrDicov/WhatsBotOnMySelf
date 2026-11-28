@@ -439,6 +439,7 @@ type Gif struct{}
 func init() { core.Register(Gif{}) }
 
 func (Gif) Commands() []string { return []string{"g", "ongif", "offgif", "topg"} }
+func (Gif) IsHeavy() bool      { return true }
 
 var gifStatsDir = func() string { return core.DataPath("assets", "statistics") }
 

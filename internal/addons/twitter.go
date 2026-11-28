@@ -62,6 +62,7 @@ type Twitter struct{}
 func init() { core.Register(Twitter{}) }
 
 func (Twitter) Commands() []string { return []string{"x", "tw", "twitter"} }
+func (Twitter) IsHeavy() bool      { return true }
 
 // twitterStatusID extrae el ID y el usuario de cualquier URL de X/Twitter.
 func twitterStatusID(raw string) (id, user string) {

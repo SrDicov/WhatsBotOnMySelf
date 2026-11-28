@@ -142,6 +142,7 @@ func (y Ytdl) service() *ytdlService {
 
 // Commands cumple core.Addon (incluye los alias originales).
 func (Ytdl) Commands() []string { return []string{"ytdl", "ytdlp", "yt", "youtube"} }
+func (Ytdl) IsHeavy() bool      { return true }
 
 // ytdlPrefix compone el prefijo dinámico del router (ej. ".ytdl", "!yt").
 func ytdlPrefix(ctx *core.Context) string {

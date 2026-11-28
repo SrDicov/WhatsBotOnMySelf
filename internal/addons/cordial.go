@@ -84,6 +84,7 @@ type Cordial struct{}
 
 // Commands cumple core.Addon.
 func (Cordial) Commands() []string { return []string{"cordial", "cord"} }
+func (Cordial) IsHeavy() bool      { return true }
 
 // cordialNum formatea un float como lo haría la interpolación de JS.
 func cordialNum(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }

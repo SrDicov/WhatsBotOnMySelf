@@ -54,6 +54,13 @@ type BackgroundAddon interface {
 	Init(client *whatsmeow.Client, st *store.Store) error
 }
 
+// HeavyAddon marca comandos que lanzan procesos costosos (FFmpeg, yt-dlp,
+// Chromium, TTS...). El router los serializa con un semáforo para no ahogar
+// un natVPS; el resto corre en paralelo sin restricciones.
+type HeavyAddon interface {
+	IsHeavy() bool
+}
+
 // BackgroundFunc permite registrar un Init sin definir un tipo nuevo.
 type BackgroundFunc func(client *whatsmeow.Client, st *store.Store) error
 

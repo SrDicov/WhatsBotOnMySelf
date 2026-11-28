@@ -40,6 +40,7 @@ type Ft struct{}
 
 // Commands cumple core.Addon.
 func (Ft) Commands() []string { return []string{"ft"} }
+func (Ft) IsHeavy() bool      { return true }
 
 // Handle convierte el sticker citado.
 func (f Ft) Handle(ctx *core.Context) error {

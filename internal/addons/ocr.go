@@ -25,6 +25,7 @@ type Ocr struct{}
 func init() { core.Register(Ocr{}) }
 
 func (Ocr) Commands() []string { return []string{"ocr"} }
+func (Ocr) IsHeavy() bool      { return true }
 
 func ocrAPIKey() string {
 	if v := os.Getenv("OCR_SPACE_KEY"); v != "" {

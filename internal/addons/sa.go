@@ -79,6 +79,7 @@ func init() {
 }
 
 func (*saAddon) Commands() []string { return []string{"sa"} }
+func (*saAddon) IsHeavy() bool      { return true }
 
 // ─── Sesiones temporales (2 pasos, TTL 2 min) ───────────────────────────────
 

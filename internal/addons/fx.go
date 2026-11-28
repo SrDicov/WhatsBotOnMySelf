@@ -34,6 +34,7 @@ type Fx struct{}
 
 // Commands cumple core.Addon.
 func (Fx) Commands() []string { return []string{"fx", "efecto"} }
+func (Fx) IsHeavy() bool      { return true }
 
 // Handle replica las validaciones y respuestas del addon original.
 func (Fx) Handle(ctx *core.Context) error {

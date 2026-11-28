@@ -15,6 +15,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
 	"golang.org/x/image/webp"
 	"google.golang.org/protobuf/proto"
 )
@@ -173,6 +174,11 @@ func (c *Context) SendDocument(data []byte, filename, caption string) error {
 
 // SendSticker sube y envía un sticker WebP de 512x512.
 func (c *Context) SendSticker(data []byte, animated bool) error {
+	return c.SendStickerQuoted(data, animated, nil)
+}
+
+// SendStickerQuoted sube un sticker y lo envía citando el mensaje indicado.
+func (c *Context) SendStickerQuoted(data []byte, animated bool, quoted *events.Message) error {
 	if len(data) == 0 {
 		return fmt.Errorf("sticker vacío")
 	}
@@ -192,7 +198,7 @@ func (c *Context) SendSticker(data []byte, animated bool) error {
 		Height:        proto.Uint32(512),
 		IsAnimated:    proto.Bool(animated),
 	}}
-	return c.SendMessage(msg)
+	return c.SendQuoted(msg, quoted)
 }
 
 // SendTo envía un mensaje arbitrario a otro chat.

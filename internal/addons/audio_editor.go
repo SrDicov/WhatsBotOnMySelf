@@ -72,6 +72,7 @@ type AudioEditor struct{}
 
 // Commands cumple core.Addon.
 func (AudioEditor) Commands() []string { return []string{"au"} }
+func (AudioEditor) IsHeavy() bool      { return true }
 
 // Handle replica el handler de .au.
 func (AudioEditor) Handle(ctx *core.Context) error {
