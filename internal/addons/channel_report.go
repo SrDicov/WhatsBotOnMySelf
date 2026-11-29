@@ -174,19 +174,12 @@ func channelReporte(data *channelData, serie channelSerie) string {
 	} else {
 		b.WriteString("• USDT: *Bs. " + channelFmtVES(bin) + "*  " + channelSigno(vAyer.bin) + " " + channelFmtPct(vAyer.bin) + " (" + channelFmtBs(bin*vAyer.bin/100) + ")\n\n")
 	}
-	b.WriteString("⚖️ *Indicadores*\n")
-	if !math.IsNaN(brecha) {
-		b.WriteString("• Brecha USD/USDT: *" + channelFmtVES(brecha) + "%* (" + channelFmtBs(bin-bcv) + ")\n")
-		b.WriteString("• Promedio (BCV/P2P): *Bs. " + channelFmtVES((bcv+bin)/2) + "*\n\n")
-	} else {
-		b.WriteString("• Brecha USD/USDT: —\n• Promedio (BCV/P2P): —\n\n")
-	}
-	b.WriteString("📊 *Evolución del Dólar (Comparativa)*\n```\n")
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s\n", "Periodo", "BCV", "P2P", "Brecha"))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s\n", "Hoy", channelFmtVES(bcv), channelFmtVES(bin), channelFmtVES(brecha)+"%"))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s\n", "vs Ayer", channelFmtPct(vAyer.bcv), channelFmtPct(vAyer.bin), channelFmtPct(vAyer.brecha)))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s\n", "vs 7d", channelFmtPct(v7.bcv), channelFmtPct(v7.bin), channelFmtPct(v7.brecha)))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s\n", "vs 30d", channelFmtPct(v30.bcv), channelFmtPct(v30.bin), channelFmtPct(v30.brecha)))
+	b.WriteString("📊 *Evolución del Dólar y Euro*\n```\n")
+	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "Periodo", "USD", "EUR", "P2P", "Brecha"))
+	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "Hoy", channelFmtVES(bcv), channelFmtVES(eur), channelFmtVES(bin), channelFmtVES(brecha)+"%"))
+	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs Ayer", channelFmtPct(vAyer.bcv), channelFmtPct(vAyer.eur), channelFmtPct(vAyer.bin), channelFmtPct(vAyer.brecha)))
+	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs 7d", channelFmtPct(v7.bcv), channelFmtPct(v7.eur), channelFmtPct(v7.bin), channelFmtPct(v7.brecha)))
+	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs 30d", channelFmtPct(v30.bcv), channelFmtPct(v30.eur), channelFmtPct(v30.bin), channelFmtPct(v30.brecha)))
 	b.WriteString("```")
 	return strings.TrimSpace(b.String())
 }

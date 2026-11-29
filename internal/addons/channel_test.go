@@ -56,7 +56,7 @@ func TestChannelReporteFormato(t *testing.T) {
 		fechas: []string{"2026-11-29"},
 	}
 	msg := channelReporte(data, serie)
-	for _, want := range []string{"REPORTE CAMBIARIO", "Bs. 928,55", "Bs. 1.016,30", "Bs. 1.089,00", "vs Ayer", "vs 7d", "vs 30d", "```"} {
+	for _, want := range []string{"REPORTE CAMBIARIO", "Bs. 928,55", "Bs. 1.016,30", "Bs. 1.089,00", "EUR", "vs Ayer", "vs 7d", "vs 30d", "```"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("mensaje sin %q:\n%s", want, msg)
 		}

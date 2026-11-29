@@ -161,16 +161,17 @@ func chartAncho(s string, size float64, bold bool) int {
 }
 
 var (
-	chartBG      = color.NRGBA{0x0F, 0x17, 0x2A, 0xFF}
-	chartCard    = color.NRGBA{0x1E, 0x29, 0x3B, 0xFF}
-	chartGrid    = color.NRGBA{0x33, 0x41, 0x55, 0x80}
-	chartText    = color.NRGBA{0xE2, 0xE8, 0xF0, 0xFF}
-	chartMuted   = color.NRGBA{0x94, 0xA3, 0xB8, 0xFF}
-	chartBCV     = color.NRGBA{0x38, 0xBD, 0xF8, 0xFF}
-	chartBinance = color.NRGBA{0xF5, 0x9E, 0x0B, 0xFF}
-	chartGreen   = color.NRGBA{0x22, 0xC5, 0x5E, 0xFF}
-	chartRed     = color.NRGBA{0xEF, 0x44, 0x44, 0xFF}
-	chartAmber   = color.NRGBA{0xF5, 0x9E, 0x0B, 0xFF}
+	chartBG      = color.NRGBA{0x1E, 0x24, 0x33, 0xFF}
+	chartCard    = color.NRGBA{0x2A, 0x34, 0x47, 0xFF}
+	chartGrid    = color.NRGBA{0x94, 0xA3, 0xB8, 0x40}
+	chartText    = color.NRGBA{0xF1, 0xF5, 0xF9, 0xFF}
+	chartMuted   = color.NRGBA{0xCB, 0xD5, 0xE1, 0xFF}
+	chartBCV     = color.NRGBA{0x93, 0xC5, 0xFD, 0xFF}
+	chartEUR     = color.NRGBA{0xC4, 0xB5, 0xFD, 0xFF}
+	chartBinance = color.NRGBA{0xFD, 0xBA, 0x74, 0xFF}
+	chartGreen   = color.NRGBA{0x86, 0xEF, 0xAC, 0xFF}
+	chartRed     = color.NRGBA{0xFC, 0xA5, 0xA5, 0xFF}
+	chartAmber   = color.NRGBA{0xFC, 0xD3, 0x4D, 0xFF}
 )
 
 func chartRoundRect(img *image.RGBA, x, y, w, h, r int, c color.Color) {
@@ -248,9 +249,9 @@ func chartVarPct(actual, prev float64) float64 {
 
 func chartKPICard(img *image.RGBA, x, y, w, h int, label, value, badge string, accent, badgeColor color.Color) {
 	chartRoundRect(img, x, y, w, h, 18, chartCard)
-	chartTexto(img, label, x+24, y+34, 18, false, chartMuted)
-	chartTexto(img, value, x+24, y+84, 34, true, accent)
-	chartTexto(img, badge, x+24, y+110, 16, false, badgeColor)
+	chartTexto(img, label, x+24, y+38, 20, false, chartMuted)
+	chartTexto(img, value, x+24, y+94, 38, true, accent)
+	chartTexto(img, badge, x+24, y+122, 18, false, badgeColor)
 }
 
 func chartFmt(v float64, dec int) string {
@@ -296,8 +297,8 @@ func channelChartPNG() ([]byte, error) {
 	const W, H, S = 1200, 720, 2
 	img := wagoLienzo(W*S, H*S, chartBG)
 	sc := func(v int) int { return v * S }
-	chartTexto(img, "REPORTE CAMBIARIO — VENEZUELA", sc(40), sc(54), 30, true, chartText)
-	chartTexto(img, "Dólar y Euro • últimos 30 días", sc(40), sc(80), 16, false, chartMuted)
+	chartTexto(img, "REPORTE CAMBIARIO — VENEZUELA", sc(40), sc(58), 36, true, chartText)
+	chartTexto(img, "Dólar y Euro • últimos 30 días", sc(40), sc(88), 20, false, chartMuted)
 	last := datos[len(datos)-1]
 	bcv := chartNumero(last.BCVUSD)
 	bin := chartNumero(last.BinanceUSDT)
@@ -324,12 +325,12 @@ func channelChartPNG() ([]byte, error) {
 	} else if brecha > 10 {
 		brechaColor = chartAmber
 	}
-	chartKPICard(img, sc(40), sc(104), sc(360), sc(124), "BCV Oficial (USD)", "Bs. "+chartFmt(bcv, 2), chartBadge(bcvVar)+" vs ayer", chartBCV, bcvVarColor)
-	chartKPICard(img, sc(420), sc(104), sc(360), sc(124), "Binance P2P (USDT)", "Bs. "+chartFmt(bin, 2), chartBadge(binVar)+" vs ayer", chartBinance, binVarColor)
-	chartKPICard(img, sc(800), sc(104), sc(360), sc(124), "Brecha cambiaria", chartFmt(brecha, 2)+"%", "Dif. Bs. "+chartFmt(bin-bcv, 2), brechaColor, chartMuted)
+	chartKPICard(img, sc(40), sc(116), sc(360), sc(140), "BCV Oficial (USD)", "Bs. "+chartFmt(bcv, 2), chartBadge(bcvVar)+" vs ayer", chartBCV, bcvVarColor)
+	chartKPICard(img, sc(420), sc(116), sc(360), sc(140), "Binance P2P (USDT)", "Bs. "+chartFmt(bin, 2), chartBadge(binVar)+" vs ayer", chartBinance, binVarColor)
+	chartKPICard(img, sc(800), sc(116), sc(360), sc(140), "Brecha cambiaria", chartFmt(brecha, 2)+"%", "Dif. Bs. "+chartFmt(bin-bcv, 2), brechaColor, chartMuted)
 
 	left, right := sc(100), sc(1160)
-	top, bottom := sc(290), sc(620)
+	top, bottom := sc(320), sc(630)
 	minV, maxV := chartNumero(datos[0].BCVUSD), chartNumero(datos[0].BCVUSD)
 	for _, p := range datos {
 		for _, v := range []float64{chartNumero(p.BCVUSD), chartNumero(p.BinanceUSDT)} {
@@ -338,6 +339,14 @@ func channelChartPNG() ([]byte, error) {
 			}
 			if v > maxV {
 				maxV = v
+			}
+		}
+		if e := chartNumero(p.BCVEUR); e > 0 {
+			if e < minV {
+				minV = e
+			}
+			if e > maxV {
+				maxV = e
 			}
 		}
 	}
@@ -358,46 +367,63 @@ func channelChartPNG() ([]byte, error) {
 		v := minV + (maxV-minV)*float64(i)/4
 		y := yOf(v)
 		draw.Draw(img, image.Rect(left, y, right, y+sc(1)), &image.Uniform{C: chartGrid}, image.Point{}, draw.Over)
-		chartTexto(img, chartFmt(v, 0), sc(40), y+sc(5), 14, false, chartMuted)
+		chartTexto(img, chartFmt(v, 0), sc(40), y+sc(6), 17, false, chartMuted)
 	}
 	bcvPts := make([][2]int, len(datos))
 	binPts := make([][2]int, len(datos))
+	eurPts := make([][2]int, len(datos))
+	eurOK := make([]bool, len(datos))
 	for i, p := range datos {
 		bcvPts[i] = [2]int{xOf(i), yOf(chartNumero(p.BCVUSD))}
 		binPts[i] = [2]int{xOf(i), yOf(chartNumero(p.BinanceUSDT))}
+		if e := chartNumero(p.BCVEUR); e > 0 {
+			eurPts[i] = [2]int{xOf(i), yOf(e)}
+			eurOK[i] = true
+		}
 	}
 	area := make([][2]int, 0, len(datos)*2)
 	area = append(area, bcvPts...)
 	for i := len(binPts) - 1; i >= 0; i-- {
 		area = append(area, binPts[i])
 	}
-	chartPoligonoAlpha(img, area, color.NRGBA{0x38, 0xBD, 0xF8, 0x24})
+	chartPoligonoAlpha(img, area, color.NRGBA{0x93, 0xC5, 0xFD, 0x28})
 	for i := 1; i < len(bcvPts); i++ {
 		wagoLinea(img, bcvPts[i-1][0], bcvPts[i-1][1], bcvPts[i][0], bcvPts[i][1], sc(3), chartBCV)
 		wagoLinea(img, binPts[i-1][0], binPts[i-1][1], binPts[i][0], binPts[i][1], sc(3), chartBinance)
+		if eurOK[i] && eurOK[i-1] {
+			wagoLinea(img, eurPts[i-1][0], eurPts[i-1][1], eurPts[i][0], eurPts[i][1], sc(3), chartEUR)
+		}
 	}
 	lastBCV := bcvPts[len(bcvPts)-1]
 	lastBin := binPts[len(binPts)-1]
 	wagoCirculo(img, lastBCV[0], lastBCV[1], sc(5), chartBCV)
 	wagoCirculo(img, lastBin[0], lastBin[1], sc(5), chartBinance)
 	lb := "Bs. " + chartFmt(chartNumero(datos[len(datos)-1].BCVUSD), 2)
-	chartTexto(img, lb, lastBCV[0]-chartAncho(lb, 14, true)-sc(12), lastBCV[1]+sc(5), 14, true, chartBCV)
+	chartTexto(img, lb, lastBCV[0]-chartAncho(lb, 17, true)-sc(12), lastBCV[1]+sc(6), 17, true, chartBCV)
 	ln := "Bs. " + chartFmt(chartNumero(datos[len(datos)-1].BinanceUSDT), 2)
-	chartTexto(img, ln, lastBin[0]-chartAncho(ln, 14, true)-sc(12), lastBin[1]-sc(10), 14, true, chartBinance)
+	chartTexto(img, ln, lastBin[0]-chartAncho(ln, 17, true)-sc(12), lastBin[1]-sc(12), 17, true, chartBinance)
+	if eurOK[len(eurOK)-1] {
+		lastEUR := eurPts[len(eurPts)-1]
+		wagoCirculo(img, lastEUR[0], lastEUR[1], sc(5), chartEUR)
+		le := "Bs. " + chartFmt(chartNumero(datos[len(datos)-1].BCVEUR), 2)
+		chartTexto(img, le, lastEUR[0]-chartAncho(le, 17, true)-sc(12), lastEUR[1]+sc(6), 17, true, chartEUR)
+	}
 	step := len(datos) / 6
 	if step < 1 {
 		step = 1
 	}
 	for i := 0; i < len(datos); i += step {
 		lbl := chartEtiqueta(datos[i].Date)
-		chartTexto(img, lbl, xOf(i)-chartAncho(lbl, 14, false)/2, bottom+sc(26), 14, false, chartMuted)
+		chartTexto(img, lbl, xOf(i)-chartAncho(lbl, 17, false)/2, bottom+sc(28), 17, false, chartMuted)
 	}
 	wagoCirculo(img, sc(100), sc(668), sc(6), chartBCV)
-	chartTexto(img, "BCV Oficial", sc(114), sc(674), 16, false, chartText)
-	wagoCirculo(img, sc(250), sc(668), sc(6), chartBinance)
-	chartTexto(img, "Binance P2P", sc(264), sc(674), 16, false, chartText)
-	pie := "Corte: " + time.Now().In(channelVET).Format("02/01/2006 15:04") + " VET • Fuente: BCV Oficial • Binance P2P"
-	chartTexto(img, pie, W*S-chartAncho(pie, 14, false)-sc(40), sc(674), 14, false, chartMuted)
+	chartTexto(img, "BCV USD", sc(114), sc(675), 18, false, chartText)
+	wagoCirculo(img, sc(300), sc(668), sc(6), chartEUR)
+	chartTexto(img, "BCV EUR", sc(314), sc(675), 18, false, chartText)
+	wagoCirculo(img, sc(500), sc(668), sc(6), chartBinance)
+	chartTexto(img, "Binance P2P", sc(514), sc(675), 18, false, chartText)
+	pie := "Corte: " + time.Now().In(channelVET).Format("02/01/2006 15:04") + " VET • Fuente: BCV • Binance"
+	chartTexto(img, pie, W*S-chartAncho(pie, 16, false)-sc(40), sc(675), 16, false, chartMuted)
 	final := image.NewRGBA(image.Rect(0, 0, W, H))
 	xdraw.CatmullRom.Scale(final, final.Bounds(), img, img.Bounds(), draw.Src, nil)
 	data := wagoPNG(final)
