@@ -160,8 +160,6 @@ func channelReporte(data *channelData, serie channelSerie) string {
 	}
 	dia, _ := time.Parse("2006-01-02", hoy)
 	vAyer := channelVariacion(serie, dia.AddDate(0, 0, -1).Format("2006-01-02"), bcv, eur, bin, brecha)
-	v7 := channelVariacion(serie, dia.AddDate(0, 0, -7).Format("2006-01-02"), bcv, eur, bin, brecha)
-	v30 := channelVariacion(serie, dia.AddDate(0, 0, -30).Format("2006-01-02"), bcv, eur, bin, brecha)
 	var b strings.Builder
 	b.WriteString("💵 *REPORTE CAMBIARIO — VENEZUELA*\n")
 	b.WriteString("📅 " + channelFechaHora(now) + "\n\n")
@@ -174,13 +172,6 @@ func channelReporte(data *channelData, serie channelSerie) string {
 	} else {
 		b.WriteString("• USDT: *Bs. " + channelFmtVES(bin) + "*  " + channelSigno(vAyer.bin) + " " + channelFmtPct(vAyer.bin) + " (" + channelFmtBs(bin*vAyer.bin/100) + ")\n\n")
 	}
-	b.WriteString("📊 *Evolución del Dólar y Euro*\n```\n")
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "Periodo", "USD", "EUR", "P2P", "Brecha"))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "Hoy", channelFmtVES(bcv), channelFmtVES(eur), channelFmtVES(bin), channelFmtVES(brecha)+"%"))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs Ayer", channelFmtPct(vAyer.bcv), channelFmtPct(vAyer.eur), channelFmtPct(vAyer.bin), channelFmtPct(vAyer.brecha)))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs 7d", channelFmtPct(v7.bcv), channelFmtPct(v7.eur), channelFmtPct(v7.bin), channelFmtPct(v7.brecha)))
-	b.WriteString(fmt.Sprintf("%-7s | %8s | %8s | %8s | %8s\n", "vs 30d", channelFmtPct(v30.bcv), channelFmtPct(v30.eur), channelFmtPct(v30.bin), channelFmtPct(v30.brecha)))
-	b.WriteString("```")
 	return strings.TrimSpace(b.String())
 }
 
