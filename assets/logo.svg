@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="WhatsBotOnMySelf">
+  <title>WhatsBotOnMySelf</title>
+
+  <rect x="32" y="32" width="448" height="448" rx="104" ry="104" fill="#051911" fill-opacity="0.80" stroke="#0d422a" stroke-width="14" />
+
+  <g transform="translate(256, 256)">
+    <!-- Burbuja de WhatsApp centrada en (0,0); la cola baja desde la izquierda -->
+    <path d="M -54.3 133.8
+             L -116 161
+             L -93.5 99
+             C -117.8 70.8 -130 36.5 -130 0
+             C -130 -71.7 -71.7 -130 0 -130
+             C 71.7 -130 130 -71.7 130 0
+             C 130 71.7 71.7 130 0 130
+             C -19.4 130 -38.2 125.5 -54.3 133.8 Z" fill="none" stroke="#5cd699" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+
+    <!-- Icono de terminal centrado en la burbuja -->
+    <g transform="translate(-10, 0)" stroke="#f5fdf9" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M -48 -46 L 6 0 L -48 46" />
+      <line x1="22" y1="46" x2="68" y2="46" />
+    </g>
+  </g>
+</svg>

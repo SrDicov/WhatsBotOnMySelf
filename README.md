@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/logo.png" alt="WhatsBotOnMySelf" width="180" />
+
 # 🤖 WhatsBotOnMySelf
 
 **Tu WhatsApp personal, con superpoderes.**  
