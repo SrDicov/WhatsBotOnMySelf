@@ -270,10 +270,14 @@ func tasasAirtm(respuesta *strings.Builder, multiplicador float64) {
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respuesta.WriteString("🔹 *Airtm:* No disponible\n")
+		return
+	}
 
 	var data struct {
 		Data map[string]struct {
-			AddValue string `json:"addValue"`
+			AddValue json.RawMessage `json:"addValue"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
@@ -282,16 +286,26 @@ func tasasAirtm(respuesta *strings.Builder, multiplicador float64) {
 	}
 
 	rate, ok := data.Data["ves/usd"]
-	if !ok || rate.AddValue == "" {
+	if !ok {
 		respuesta.WriteString("🔹 *Airtm:* No disponible\n")
 		return
 	}
-	precio, err := strconv.ParseFloat(rate.AddValue, 64)
-	if err != nil {
+	precio, err := tasasAirtmValor(rate.AddValue)
+	if err != nil || precio <= 0 || math.IsNaN(precio) {
 		respuesta.WriteString("🔹 *Airtm:* No disponible\n")
 		return
 	}
 	respuesta.WriteString("🔹 *Airtm:* " + tasasToFixed(precio*multiplicador, 2) + " VES\n")
+}
+
+// tasasAirtmValor acepta el rate como número JSON o como cadena numérica.
+func tasasAirtmValor(raw json.RawMessage) (float64, error) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0, fmt.Errorf("sin valor")
+	}
+	s = strings.Trim(s, `"`)
+	return strconv.ParseFloat(s, 64)
 }
 
 // tasasMultiplicador replica parseFloat(args[0].replace(',', '.')) con el

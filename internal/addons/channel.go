@@ -2,6 +2,7 @@ package addons
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -72,7 +73,13 @@ type channelValor struct {
 }
 
 var (
-	channelHTTP          = &http.Client{Timeout: 15 * time.Second}
+	channelHTTP = &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			// El certificado del BCV suele fallar; igual que en tasas.go.
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
 	channelBCVURL        = "https://www.bcv.org.ve/"
 	channelBinanceURL    = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
 	channelGenerateChart = func() ([]byte, error) {

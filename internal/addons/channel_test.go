@@ -1,6 +1,9 @@
 package addons
 
 import (
+	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -61,5 +64,36 @@ func TestChannelLastPost(t *testing.T) {
 	channelSaveLastPost("2026-11-24-18")
 	if got := channelLastPost(); got != "2026-11-24-18" {
 		t.Fatalf("estado guardado=%q", got)
+	}
+}
+
+func TestChannelObtenerMensajeTLS(t *testing.T) {
+	bcv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`
+			<div id="dolar"><strong> 928,55 </strong></div>
+			<div id="euro"><strong> 1.010,20 </strong></div>
+			<span>Fecha Valor: <span>28/11/2026</span></span>`))
+	}))
+	defer bcv.Close()
+	binance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"adv":{"price":"1082.00"}}]}`))
+	}))
+	defer binance.Close()
+
+	prevBCV, prevBinance := channelBCVURL, channelBinanceURL
+	channelBCVURL, channelBinanceURL = bcv.URL, binance.URL
+	t.Cleanup(func() { channelBCVURL, channelBinanceURL = prevBCV, prevBinance })
+
+	data, err := channelObtenerMensaje()
+	if err != nil {
+		t.Fatalf("channelObtenerMensaje: %v", err)
+	}
+	for _, want := range []string{"BCV: 928,55", "Binance (USDT): 1082.00", "28/11/2026"} {
+		if !strings.Contains(data.Mensaje, want) {
+			t.Fatalf("mensaje sin %q:\n%s", want, data.Mensaje)
+		}
+	}
+	if math.Abs(data.BCVUSD-928.55) > 0.001 {
+		t.Fatalf("BCVUSD=%v", data.BCVUSD)
 	}
 }

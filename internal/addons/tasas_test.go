@@ -2,6 +2,9 @@ package addons
 
 import (
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +95,28 @@ func TestTasasCommandUsed(t *testing.T) {
 func TestTasasSinAcentos(t *testing.T) {
 	if got := tasasSinAcentos("Dólar Día Ñandú"); got != "Dolar Dia Nandu" {
 		t.Fatalf("sin acentos=%q", got)
+	}
+}
+
+func TestTasasAirtmNumerico(t *testing.T) {
+	casos := []string{
+		`{"data":{"ves/usd":{"addValue":1111.03}}}`,
+		`{"data":{"ves/usd":{"addValue":"1111.03"}}}`,
+	}
+	for _, cuerpo := range casos {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(cuerpo))
+		}))
+		prevURL, prevHTTP := tasasAirtmURL, tasasAirtmHTTP
+		tasasAirtmURL, tasasAirtmHTTP = ts.URL, ts.Client()
+
+		var b strings.Builder
+		tasasAirtm(&b, 1)
+		ts.Close()
+		tasasAirtmURL, tasasAirtmHTTP = prevURL, prevHTTP
+
+		if !strings.Contains(b.String(), "Airtm:") || !strings.Contains(b.String(), "1111.03 VES") {
+			t.Fatalf("respuesta=%q para %s", b.String(), cuerpo)
+		}
 	}
 }
