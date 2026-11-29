@@ -113,6 +113,9 @@ func (Channel) Handle(ctx *core.Context) error {
 	if err != nil || data == nil {
 		return ctx.Reply("❌ Error: No pude obtener las tasas en este momento.")
 	}
+	if channelWantsChannel(ctx.Args) {
+		return channelPublicarCanal(ctx, data)
+	}
 	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
 		if err := ctx.SendImage(png, data.Mensaje); err != nil {
 			return ctx.Reply(data.Mensaje)
@@ -120,6 +123,49 @@ func (Channel) Handle(ctx *core.Context) error {
 		return nil
 	}
 	return ctx.Reply(data.Mensaje)
+}
+
+// channelWantsChannel indica si .graf debe publicar en el canal configurado.
+func channelWantsChannel(args []string) bool {
+	for _, arg := range args {
+		switch strings.ToLower(strings.TrimSpace(arg)) {
+		case "canal", "channel", "publicar", "news":
+			return true
+		}
+	}
+	return false
+}
+
+// channelPublicarCanal envía el reporte (con gráfica si existe) al canal.
+func channelPublicarCanal(ctx *core.Context, data *channelData) error {
+	target := channelTargetID()
+	if target == "" {
+		_ = ctx.React("❌")
+		return ctx.Reply("⚠️ NEWS_CHANNEL_ID no está configurado.")
+	}
+	jid, err := types.ParseJID(target)
+	if err != nil || jid.Server != types.NewsletterServer {
+		_ = ctx.React("❌")
+		return ctx.Reply("❌ NEWS_CHANNEL_ID inválido: debe ser un canal @newsletter.")
+	}
+	if ctx.Client == nil {
+		_ = ctx.React("❌")
+		return ctx.Reply("❌ Sin cliente de WhatsApp para publicar en el canal.")
+	}
+	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
+		if err := channelSendImage(ctx.Client, jid, png, data.Mensaje); err != nil {
+			slog.Error("❌ [CHANNEL] No se pudo enviar la imagen al canal:", "error", err)
+			_ = ctx.React("❌")
+			return ctx.Reply("❌ No pude enviar la imagen al canal: " + err.Error())
+		}
+		return ctx.React("✅")
+	}
+	if _, err := ctx.Client.SendMessage(context.Background(), jid, core.TextMessage(data.Mensaje)); err != nil {
+		slog.Error("❌ [CHANNEL] No se pudo enviar el texto al canal:", "error", err)
+		_ = ctx.React("❌")
+		return ctx.Reply("❌ No pude enviar al canal: " + err.Error())
+	}
+	return ctx.React("✅")
 }
 
 type channelData struct {
@@ -358,7 +404,27 @@ func channelSendImage(client *whatsmeow.Client, jid types.JID, data []byte, capt
 	if client == nil || len(data) == 0 {
 		return fmt.Errorf("sin imagen")
 	}
-	resp, err := client.Upload(context.Background(), data, whatsmeow.MediaImage)
+	ctx := context.Background()
+
+	// Los canales usan medios sin cifrar y un media handle propio.
+	if jid.Server == types.NewsletterServer {
+		resp, err := client.UploadNewsletter(ctx, data, whatsmeow.MediaImage)
+		if err != nil {
+			return err
+		}
+		msg := &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+			URL:        proto.String(resp.URL),
+			Mimetype:   proto.String("image/png"),
+			Caption:    proto.String(caption),
+			FileSHA256: resp.FileSHA256,
+			FileLength: proto.Uint64(resp.FileLength),
+			DirectPath: proto.String(resp.DirectPath),
+		}}
+		_, err = client.SendMessage(ctx, jid, msg, whatsmeow.SendRequestExtra{MediaHandle: resp.Handle})
+		return err
+	}
+
+	resp, err := client.Upload(ctx, data, whatsmeow.MediaImage)
 	if err != nil {
 		return err
 	}
@@ -372,7 +438,7 @@ func channelSendImage(client *whatsmeow.Client, jid types.JID, data []byte, capt
 		MediaKey:      resp.MediaKey,
 		DirectPath:    proto.String(resp.DirectPath),
 	}}
-	_, err = client.SendMessage(context.Background(), jid, msg)
+	_, err = client.SendMessage(ctx, jid, msg)
 	return err
 }
 

@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"go.mau.fi/whatsmeow/proto/waE2E"
+
+	"whatsbot-go/internal/core"
 )
 
 func TestChannelCommands(t *testing.T) {
@@ -64,6 +68,50 @@ func TestChannelLastPost(t *testing.T) {
 	channelSaveLastPost("2026-11-24-18")
 	if got := channelLastPost(); got != "2026-11-24-18" {
 		t.Fatalf("estado guardado=%q", got)
+	}
+}
+
+func TestChannelWantsChannel(t *testing.T) {
+	for _, arg := range []string{"canal", "CANAL", "channel", "publicar", "news"} {
+		if !channelWantsChannel([]string{arg}) {
+			t.Fatalf("%q debería publicar en el canal", arg)
+		}
+	}
+	for _, args := range [][]string{nil, {"hola"}, {"grafica"}} {
+		if channelWantsChannel(args) {
+			t.Fatalf("%v no debería publicar en el canal", args)
+		}
+	}
+}
+
+func TestChannelPublicarCanalTargetInvalido(t *testing.T) {
+	prev := channelTargetID
+	t.Cleanup(func() { channelTargetID = prev })
+
+	casos := map[string]string{"": "NEWS_CHANNEL_ID", "123@s.whatsapp.net": "inválido"}
+	for target, esperado := range casos {
+		channelTargetID = func() string { return target }
+		var textos []string
+		var reacciones []string
+		ctx := &core.Context{
+			SendHook: func(m *waE2E.Message) error {
+				textos = append(textos, messageText(m))
+				return nil
+			},
+			ReactHook: func(e string) error {
+				reacciones = append(reacciones, e)
+				return nil
+			},
+		}
+		if err := channelPublicarCanal(ctx, &channelData{Mensaje: "x"}); err != nil {
+			t.Fatalf("target=%q: %v", target, err)
+		}
+		if len(textos) == 0 || !strings.Contains(textos[0], esperado) {
+			t.Fatalf("target=%q respuesta=%v, esperaba %q", target, textos, esperado)
+		}
+		if len(reacciones) == 0 || reacciones[len(reacciones)-1] != "❌" {
+			t.Fatalf("target=%q reacciones=%v", target, reacciones)
+		}
 	}
 }
 
