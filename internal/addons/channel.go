@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,7 @@ var (
 	channelHistoryPath = func() string { return core.DataPath("assets", "statistics", "rates_history.json") }
 	channelNow         = time.Now
 	channelSchedule    = []int{6, 12, 15, 18}
+	channelVET         = time.FixedZone("VET", -4*3600)
 	channelTargetID    = func() string { return os.Getenv("NEWS_CHANNEL_ID") }
 )
 
@@ -117,12 +119,14 @@ func (Channel) Handle(ctx *core.Context) error {
 		return channelPublicarCanal(ctx, data)
 	}
 	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
-		if err := ctx.SendImage(png, data.Mensaje); err != nil {
-			return ctx.Reply(data.Mensaje)
+		if err := ctx.SendImage(png, data.Mensaje); err == nil {
+			return ctx.React("✅")
 		}
-		return nil
 	}
-	return ctx.Reply(data.Mensaje)
+	if err := ctx.Reply(data.Mensaje); err != nil {
+		return err
+	}
+	return ctx.React("✅")
 }
 
 // channelWantsChannel indica si .graf debe publicar en el canal configurado.
@@ -152,7 +156,7 @@ func channelPublicarCanal(ctx *core.Context, data *channelData) error {
 		_ = ctx.React("❌")
 		return ctx.Reply("❌ Sin cliente de WhatsApp para publicar en el canal.")
 	}
-	if err := channelPublicar(ctx.Client, jid, data.Mensaje); err != nil {
+	if err := channelPublicar(ctx.Client, jid, data.Mensaje, true); err != nil {
 		slog.Error("❌ [CHANNEL] No se pudo publicar en el canal:", "error", err)
 		_ = ctx.React("❌")
 		return ctx.Reply("❌ No pude publicar en el canal: " + err.Error())
@@ -168,28 +172,27 @@ var (
 	}
 )
 
-// channelPublicar sube la gráfica como mensaje propio y después el texto.
-func channelPublicar(client *whatsmeow.Client, jid types.JID, mensaje string) error {
-	var imgErr error
-	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
-		if err := channelSendImageFn(client, jid, png, ""); err != nil {
-			imgErr = err
-			slog.Error("❌ [CHANNEL] No se pudo enviar la gráfica al canal:", "error", err)
+// channelPublicar envía la gráfica con el texto en el caption, o solo texto.
+func channelPublicar(client *whatsmeow.Client, jid types.JID, mensaje string, conGrafica bool) error {
+	if conGrafica {
+		if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
+			if err := channelSendImageFn(client, jid, png, mensaje); err == nil {
+				return nil
+			} else {
+				slog.Error("❌ [CHANNEL] No se pudo enviar la gráfica:", "error", err)
+			}
 		}
 	}
-	if err := channelSendTextFn(client, jid, mensaje); err != nil {
-		if imgErr != nil {
-			return fmt.Errorf("gráfica: %v; texto: %w", imgErr, err)
-		}
-		return err
-	}
-	return nil
+	return channelSendTextFn(client, jid, mensaje)
 }
 
 type channelData struct {
 	Mensaje     string
 	BCVUSD      float64
+	BCVEUR      float64
 	BinanceUSDT *float64
+	Fecha       string
+	Now         time.Time
 }
 
 // channelBuildMessage arma el texto del reporte (mismo formato que channel.js).
@@ -237,7 +240,7 @@ func channelObtenerMensaje() (*channelData, error) {
 		"euro":  {Codigo: "EUR", Nombre: "Euro"},
 	}
 	valores := map[string]channelValor{}
-	var bcvUSD float64
+	var bcvUSD, bcvEUR float64
 	for key, info := range monedas {
 		re := channelMonedaRegex(key)
 		m := re.FindStringSubmatch(html)
@@ -247,6 +250,9 @@ func channelObtenerMensaje() (*channelData, error) {
 			valores[key] = info
 			if key == "dolar" {
 				bcvUSD = channelParseVes(val)
+			}
+			if key == "euro" {
+				bcvEUR = channelParseVes(val)
 			}
 		}
 	}
@@ -264,11 +270,16 @@ func channelObtenerMensaje() (*channelData, error) {
 		fecha = strings.TrimSpace(m[1])
 	}
 
-	return &channelData{
-		Mensaje:     channelBuildMessage(valores, precio, fecha),
+	now := channelNow()
+	data := &channelData{
 		BCVUSD:      bcvUSD,
+		BCVEUR:      bcvEUR,
 		BinanceUSDT: precio,
-	}, nil
+		Fecha:       fecha,
+		Now:         now,
+	}
+	data.Mensaje = channelReporte(data, channelSerieActual())
+	return data, nil
 }
 
 func channelFetchBCVHTML() (string, error) {
@@ -290,7 +301,7 @@ func channelFetchBCVHTML() (string, error) {
 }
 
 func channelFetchBinance() (float64, error) {
-	payload := `{"fiat":"VES","page":1,"rows":1,"tradeType":"BUY","asset":"USDT","payTypes":[],"publisherType":"merchant"}`
+	payload := `{"fiat":"VES","page":1,"rows":10,"tradeType":"BUY","asset":"USDT","payTypes":[],"publisherType":"merchant"}`
 	req, err := http.NewRequest(http.MethodPost, channelBinanceURL, strings.NewReader(payload))
 	if err != nil {
 		return 0, err
@@ -312,32 +323,31 @@ func channelFetchBinance() (float64, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
 		return 0, err
 	}
-	if len(parsed.Data) == 0 {
+	var precios []float64
+	for _, item := range parsed.Data {
+		if p, err := strconv.ParseFloat(item.Adv.Price, 64); err == nil && p > 0 {
+			precios = append(precios, p)
+		}
+	}
+	if len(precios) == 0 {
 		return 0, fmt.Errorf("sin ofertas")
 	}
-	return strconv.ParseFloat(parsed.Data[0].Adv.Price, 64)
+	sort.Float64s(precios)
+	med := precios[len(precios)/2]
+	if len(precios)%2 == 0 {
+		med = (precios[len(precios)/2-1] + precios[len(precios)/2]) / 2
+	}
+	return med, nil
 }
 
-func channelSaveHistory(bcv float64, binance *float64) {
+func channelSaveHistory(bcv, eur float64, binance *float64, now time.Time) {
 	if bcv == 0 || binance == nil {
 		return
 	}
-	history := struct {
-		Daily    []any `json:"daily"`
-		Intraday []any `json:"intraday"`
-	}{}
-	_ = core.ReadJSON(channelHistoryPath(), &history)
-	if history.Daily == nil {
-		history.Daily = []any{}
-	}
-	now := channelNow()
-	history.Intraday = append(history.Intraday, map[string]any{
-		"timestamp":    now.UTC().Format(time.RFC3339),
-		"date":         now.UTC().Format("2006-01-02"),
-		"bcv_usd":      bcv,
-		"binance_usdt": *binance,
-	})
-	_ = core.WriteJSON(channelHistoryPath(), history)
+	h := channelHistorialArchivo{}
+	_ = core.ReadJSON(channelHistoryPath(), &h)
+	channelHistActualizar(&h, bcv, eur, *binance, now.In(channelVET))
+	_ = core.WriteJSON(channelHistoryPath(), h)
 }
 
 func channelLastPost() string {
@@ -371,19 +381,25 @@ func channelInit(client *whatsmeow.Client, _ *store.Store) error {
 	return nil
 }
 
-func channelTick(client *whatsmeow.Client, target string) {
-	now := channelNow()
-	currentHour := now.Hour()
-	targetHour := -1
-	for _, h := range channelSchedule {
-		if currentHour >= h {
-			targetHour = h
+func channelTargetHour(now time.Time) int {
+	h := now.In(channelVET).Hour()
+	target := -1
+	for _, v := range channelSchedule {
+		if h >= v {
+			target = v
 		}
 	}
+	return target
+}
+
+func channelTick(client *whatsmeow.Client, target string) {
+	now := channelNow().In(channelVET)
+	currentHour := now.Hour()
+	targetHour := channelTargetHour(now)
 	if targetHour == -1 {
 		return
 	}
-	eventID := now.UTC().Format("2006-01-02") + "-" + strconv.Itoa(targetHour)
+	eventID := now.Format("2006-01-02") + "-" + strconv.Itoa(targetHour)
 	if channelLastPost() == eventID {
 		return
 	}
@@ -393,7 +409,7 @@ func channelTick(client *whatsmeow.Client, target string) {
 	if err != nil || data == nil {
 		return
 	}
-	channelSaveHistory(data.BCVUSD, data.BinanceUSDT)
+	channelSaveHistory(data.BCVUSD, data.BCVEUR, data.BinanceUSDT, now)
 
 	mensaje := data.Mensaje
 	if isLate {
@@ -404,7 +420,8 @@ func channelTick(client *whatsmeow.Client, target string) {
 	if err != nil {
 		return
 	}
-	if err := channelPublicar(client, jid, mensaje); err == nil {
+	conGrafica := targetHour == 18 || strings.EqualFold(os.Getenv("CHANNEL_CHART_ALL_POSTS"), "true")
+	if err := channelPublicar(client, jid, mensaje, conGrafica); err == nil {
 		channelSaveLastPost(eventID)
 	}
 }
