@@ -136,7 +136,7 @@ func channelWantsChannel(args []string) bool {
 	return false
 }
 
-// channelPublicarCanal envía el reporte (con gráfica si existe) al canal.
+// channelPublicarCanal envía la gráfica y luego el texto al canal.
 func channelPublicarCanal(ctx *core.Context, data *channelData) error {
 	target := channelTargetID()
 	if target == "" {
@@ -152,20 +152,38 @@ func channelPublicarCanal(ctx *core.Context, data *channelData) error {
 		_ = ctx.React("❌")
 		return ctx.Reply("❌ Sin cliente de WhatsApp para publicar en el canal.")
 	}
-	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
-		if err := channelSendImage(ctx.Client, jid, png, data.Mensaje); err != nil {
-			slog.Error("❌ [CHANNEL] No se pudo enviar la imagen al canal:", "error", err)
-			_ = ctx.React("❌")
-			return ctx.Reply("❌ No pude enviar la imagen al canal: " + err.Error())
-		}
-		return ctx.React("✅")
-	}
-	if _, err := ctx.Client.SendMessage(context.Background(), jid, core.TextMessage(data.Mensaje)); err != nil {
-		slog.Error("❌ [CHANNEL] No se pudo enviar el texto al canal:", "error", err)
+	if err := channelPublicar(ctx.Client, jid, data.Mensaje); err != nil {
+		slog.Error("❌ [CHANNEL] No se pudo publicar en el canal:", "error", err)
 		_ = ctx.React("❌")
-		return ctx.Reply("❌ No pude enviar al canal: " + err.Error())
+		return ctx.Reply("❌ No pude publicar en el canal: " + err.Error())
 	}
 	return ctx.React("✅")
+}
+
+var (
+	channelSendImageFn = channelSendImage
+	channelSendTextFn  = func(client *whatsmeow.Client, jid types.JID, texto string) error {
+		_, err := client.SendMessage(context.Background(), jid, core.TextMessage(texto))
+		return err
+	}
+)
+
+// channelPublicar sube la gráfica como mensaje propio y después el texto.
+func channelPublicar(client *whatsmeow.Client, jid types.JID, mensaje string) error {
+	var imgErr error
+	if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
+		if err := channelSendImageFn(client, jid, png, ""); err != nil {
+			imgErr = err
+			slog.Error("❌ [CHANNEL] No se pudo enviar la gráfica al canal:", "error", err)
+		}
+	}
+	if err := channelSendTextFn(client, jid, mensaje); err != nil {
+		if imgErr != nil {
+			return fmt.Errorf("gráfica: %v; texto: %w", imgErr, err)
+		}
+		return err
+	}
+	return nil
 }
 
 type channelData struct {
@@ -386,15 +404,7 @@ func channelTick(client *whatsmeow.Client, target string) {
 	if err != nil {
 		return
 	}
-	if targetHour == 18 {
-		if png, chartErr := channelGenerateChart(); chartErr == nil && len(png) > 0 {
-			if err := channelSendImage(client, jid, png, mensaje); err == nil {
-				channelSaveLastPost(eventID)
-				return
-			}
-		}
-	}
-	if _, err := client.SendMessage(context.Background(), jid, core.TextMessage(mensaje)); err == nil {
+	if err := channelPublicar(client, jid, mensaje); err == nil {
 		channelSaveLastPost(eventID)
 	}
 }

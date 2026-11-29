@@ -1,6 +1,7 @@
 package addons
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -8,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 
 	"whatsbot-go/internal/core"
 )
@@ -143,5 +146,88 @@ func TestChannelObtenerMensajeTLS(t *testing.T) {
 	}
 	if math.Abs(data.BCVUSD-928.55) > 0.001 {
 		t.Fatalf("BCVUSD=%v", data.BCVUSD)
+	}
+}
+
+func TestChannelPublicarOrden(t *testing.T) {
+	prevChart, prevImg, prevTxt := channelGenerateChart, channelSendImageFn, channelSendTextFn
+	t.Cleanup(func() { channelGenerateChart, channelSendImageFn, channelSendTextFn = prevChart, prevImg, prevTxt })
+
+	channelGenerateChart = func() ([]byte, error) { return []byte("png"), nil }
+	var orden []string
+	channelSendImageFn = func(_ *whatsmeow.Client, _ types.JID, _ []byte, caption string) error {
+		if caption != "" {
+			t.Fatalf("la gráfica no debe llevar caption: %q", caption)
+		}
+		orden = append(orden, "imagen")
+		return nil
+	}
+	channelSendTextFn = func(_ *whatsmeow.Client, _ types.JID, texto string) error {
+		orden = append(orden, "texto:"+texto)
+		return nil
+	}
+
+	if err := channelPublicar(nil, types.JID{}, "hola"); err != nil {
+		t.Fatalf("channelPublicar: %v", err)
+	}
+	if len(orden) != 2 || orden[0] != "imagen" || orden[1] != "texto:hola" {
+		t.Fatalf("orden=%v, esperaba [imagen texto:hola]", orden)
+	}
+}
+
+func TestChannelPublicarSinGrafica(t *testing.T) {
+	prevChart, prevImg, prevTxt := channelGenerateChart, channelSendImageFn, channelSendTextFn
+	t.Cleanup(func() { channelGenerateChart, channelSendImageFn, channelSendTextFn = prevChart, prevImg, prevTxt })
+
+	channelGenerateChart = func() ([]byte, error) { return nil, errors.New("sin historial") }
+	imagen := false
+	channelSendImageFn = func(*whatsmeow.Client, types.JID, []byte, string) error {
+		imagen = true
+		return nil
+	}
+	var textos []string
+	channelSendTextFn = func(_ *whatsmeow.Client, _ types.JID, texto string) error {
+		textos = append(textos, texto)
+		return nil
+	}
+
+	if err := channelPublicar(nil, types.JID{}, "reporte"); err != nil {
+		t.Fatalf("channelPublicar: %v", err)
+	}
+	if imagen {
+		t.Fatal("no debe enviar imagen sin gráfica")
+	}
+	if len(textos) != 1 || textos[0] != "reporte" {
+		t.Fatalf("textos=%v", textos)
+	}
+}
+
+func TestChannelPublicarErrores(t *testing.T) {
+	prevChart, prevImg, prevTxt := channelGenerateChart, channelSendImageFn, channelSendTextFn
+	t.Cleanup(func() { channelGenerateChart, channelSendImageFn, channelSendTextFn = prevChart, prevImg, prevTxt })
+
+	channelGenerateChart = func() ([]byte, error) { return []byte("png"), nil }
+
+	// Si falla la imagen, el texto debe enviarse igual.
+	channelSendImageFn = func(*whatsmeow.Client, types.JID, []byte, string) error {
+		return errors.New("imagen rota")
+	}
+	var textos []string
+	channelSendTextFn = func(_ *whatsmeow.Client, _ types.JID, texto string) error {
+		textos = append(textos, texto)
+		return nil
+	}
+	if err := channelPublicar(nil, types.JID{}, "reporte"); err != nil {
+		t.Fatalf("la falla de imagen no debe abortar el texto: %v", err)
+	}
+	if len(textos) != 1 {
+		t.Fatalf("textos=%v", textos)
+	}
+
+	// Si falla el texto, la publicación falla.
+	channelSendImageFn = func(*whatsmeow.Client, types.JID, []byte, string) error { return nil }
+	channelSendTextFn = func(*whatsmeow.Client, types.JID, string) error { return errors.New("texto roto") }
+	if err := channelPublicar(nil, types.JID{}, "reporte"); err == nil {
+		t.Fatal("esperaba error al fallar el texto")
 	}
 }
