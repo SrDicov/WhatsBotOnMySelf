@@ -17,6 +17,16 @@ type Dado struct{}
 // Commands cumple core.Addon.
 func (Dado) Commands() []string { return []string{"dado", "moneda"} }
 
+// dadoBraille representa las caras del d6 en una celda braille de 6 puntos.
+var dadoBraille = map[int]string{
+	1: "⠐",
+	2: "⠌",
+	3: "⠣",
+	4: "⠭",
+	5: "⠯",
+	6: "⠿",
+}
+
 // Handle replica las validaciones y respuestas del addon original.
 func (d Dado) Handle(ctx *core.Context) error {
 	if ctx == nil {
@@ -45,5 +55,11 @@ func (d Dado) Handle(ctx *core.Context) error {
 	}
 
 	resultado := 1 + randIntN(caras)
-	return ctx.Reply("🎲 " + strconv.Itoa(resultado) + " (d" + strconv.Itoa(caras) + ")")
+	salida := strconv.Itoa(resultado) + " 🎲"
+	if caras == 6 {
+		if braille, ok := dadoBraille[resultado]; ok {
+			salida = strconv.Itoa(resultado) + " " + braille + " 🎲"
+		}
+	}
+	return ctx.Reply(salida)
 }

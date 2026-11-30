@@ -88,11 +88,28 @@ func TestDadoPorDefectoSeisCaras(t *testing.T) {
 	if carasPedidas != 6 {
 		t.Fatalf("esperaba 6 caras, se pidieron %d", carasPedidas)
 	}
-	if len(c.texts) != 1 || c.texts[0] != "🎲 6 (d6)" {
+	if len(c.texts) != 1 || c.texts[0] != "6 ⠿ 🎲" {
 		t.Fatalf("respuesta inesperada: %#v", c.texts)
 	}
 	if len(c.reactions) != 0 {
 		t.Fatalf("no esperaba reacciones, obtuve %#v", c.reactions)
+	}
+}
+
+func TestDadoBrailleCaras(t *testing.T) {
+	d := Dado{}
+	esperado := map[int]string{1: "⠐", 2: "⠌", 3: "⠣", 4: "⠭", 5: "⠯", 6: "⠿"}
+	for cara := 1; cara <= 6; cara++ {
+		cara := cara
+		sinAleatorio(t, func(int) int { return cara - 1 })
+		c := &capture{}
+		if err := d.Handle(c.newCtx("dado")); err != nil {
+			t.Fatalf("Handle(dado) devolvió error: %v", err)
+		}
+		want := itoa(cara) + " " + esperado[cara] + " 🎲"
+		if len(c.texts) != 1 || c.texts[0] != want {
+			t.Fatalf("cara %d: esperaba %q, obtuve %#v", cara, want, c.texts)
+		}
 	}
 }
 
@@ -111,7 +128,7 @@ func TestDadoCarasPersonalizadas(t *testing.T) {
 	if carasPedidas != 20 {
 		t.Fatalf("esperaba 20 caras, se pidieron %d", carasPedidas)
 	}
-	if len(c.texts) != 1 || c.texts[0] != "🎲 1 (d20)" {
+	if len(c.texts) != 1 || c.texts[0] != "1 🎲" {
 		t.Fatalf("respuesta inesperada: %#v", c.texts)
 	}
 }
@@ -124,7 +141,7 @@ func TestDadoRangoValido(t *testing.T) {
 		if err := d.Handle(c.newCtx("dado", itoa(n))); err != nil {
 			t.Fatalf("Handle(dado %d) devolvió error: %v", n, err)
 		}
-		if len(c.texts) != 1 || !strings.HasSuffix(c.texts[0], "(d"+itoa(n)+")") {
+		if len(c.texts) != 1 || c.texts[0] != "1 🎲" {
 			t.Fatalf("respuesta inesperada para %d: %#v", n, c.texts)
 		}
 	}
