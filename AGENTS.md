@@ -78,6 +78,15 @@ Tienes estrictamente prohibido leer, indexar o modificar:
 * Archivos `.json` de bases de datos internas (ej. `baileys_store_cache.json`, `help_cache.json`, `statistics/`).
 * Archivos binarios sin extensión (ej. `Fx5uEz0WwAAoQm7`).
 
+## 🔐 Datos Sensibles (Obligatorio)
+Nunca escribas números de teléfono reales, IPs, tokens, API keys, contraseñas ni credenciales en `README.md`, `docs/`, ejemplos, tests, comentarios, mensajes de commit ni en cualquier archivo versionado. Usa siempre placeholders ficticios y evidentes:
+
+* Teléfono: `584120000000`
+* Token/API key: `tu_api_key_de_ejemplo`
+* IP: `203.0.113.10` (rango reservado para documentación)
+
+Antes de commitear, revisa el diff (`git diff --cached`) y busca números, IPs y secretos. Si detectas una fuga en el historial, no basta con un commit: hay que reescribir el historial y rotar la credencial.
+
 ## Directrices de Código y Estabilidad
 * **Asincronía:** Usa siempre `async/await`.
 * **Protección del Core:** Envuelve todo bloque de riesgo y llamadas a APIs externas en bloques `try/catch`. Si un addon falla, debe atrapar su propio error, reaccionar con ❌ y hacer `console.error()`. Nunca debe crashear el proceso principal.

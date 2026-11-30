@@ -17,7 +17,8 @@ assets/chatHistory.json
 
 # ─── Archivos de entorno con credenciales reales ───
 .env
-.env.bak.*
+.env.*
+!.env.example
 
 # ─── Cookies de YouTube para yt-dlp (contienen tokens de sesión) ───
 www.youtube.com_cookies.json
