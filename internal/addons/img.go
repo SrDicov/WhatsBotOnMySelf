@@ -3,14 +3,12 @@
 package addons
 
 import (
-	"bytes"
+	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"strings"
+	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
 
@@ -30,54 +28,18 @@ var imgDownload = func(ctx *core.Context, quoted bool) ([]byte, error) {
 }
 
 var imgChat = func(dataURL, prompt string) (string, error) {
-	apiKey := os.Getenv("DEEPSEEK_API_KEY")
-	payload := map[string]any{
-		"model": "deepseek-chat",
-		"messages": []map[string]any{{
+	return llmChat(context.Background(), llmRequest{
+		Messages: []any{map[string]any{
 			"role": "user",
 			"content": []map[string]any{
 				{"type": "text", "text": prompt},
 				{"type": "image_url", "image_url": map[string]string{"url": dataURL}},
 			},
 		}},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequest(http.MethodPost, "https://api.deepseek.com/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := imgHTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", err
-	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("Fallo en DeepSeek: %d - %s", res.StatusCode, string(raw))
-	}
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", err
-	}
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("respuesta sin choices")
-	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+		Timeout:       90 * time.Second,
+		HTTP:          imgHTTP,
+		FallbackModel: "deepseek-chat",
+	})
 }
 
 // Img porta los comandos .img y .vision.

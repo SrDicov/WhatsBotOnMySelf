@@ -1,11 +1,11 @@
 package addons
 
 import (
+	"context"
 	"crypto/md5"
 	"embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -412,8 +412,8 @@ func helpGenerateCache(force bool) (*helpCacheData, error) {
 	}
 	helpMu.Unlock()
 
-	if os.Getenv("DEEPSEEK_API_KEY") == "" {
-		return nil, fmt.Errorf("DEEPSEEK_API_KEY no está configurada en .env")
+	if !llmAvailable() {
+		return nil, fmt.Errorf("configura LLM_BASE_URL/LLM_API_KEY o DEEPSEEK_API_KEY")
 	}
 
 	hash, err := helpComputeHash()
@@ -492,54 +492,22 @@ func helpCategoryOrder(key string) int {
 }
 
 func helpAnalyzeFile(code string) ([]helpEntry, error) {
-	body := map[string]any{
-		"model": "deepseek-chat",
-		"messages": []map[string]any{
-			{"role": "system", "content": helpSystemPrompt},
-			{"role": "user", "content": "Código del addon:\n\n" + code},
+	temperatura := 0.2
+	content, err := llmChat(context.Background(), llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": helpSystemPrompt},
+			map[string]any{"role": "user", "content": "Código del addon:\n\n" + code},
 		},
-		"temperature": 0.2,
-	}
-	raw, err := json.Marshal(body)
+		Temperature:   &temperatura,
+		Timeout:       60 * time.Second,
+		HTTP:          helpHTTP,
+		FallbackURL:   helpAPIURL,
+		FallbackModel: "deepseek-chat",
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	req, err := http.NewRequest(http.MethodPost, helpAPIURL, strings.NewReader(string(raw)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-
-	resp, err := helpHTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	payload, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("DeepSeek HTTP %d", resp.StatusCode)
-	}
-
-	var decoded struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(payload, &decoded); err != nil {
-		return nil, err
-	}
-	if len(decoded.Choices) == 0 {
-		return nil, fmt.Errorf("respuesta sin choices")
-	}
-	return helpParseLLMEntries(decoded.Choices[0].Message.Content)
+	return helpParseLLMEntries(content)
 }
 
 func helpRegenerateIfStale() chan struct{} {
@@ -549,7 +517,7 @@ func helpRegenerateIfStale() chan struct{} {
 		helpMu.Unlock()
 		return ch
 	}
-	if os.Getenv("DEEPSEEK_API_KEY") == "" {
+	if !llmAvailable() {
 		helpMu.Unlock()
 		return nil
 	}

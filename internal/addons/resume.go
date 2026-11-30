@@ -2,6 +2,7 @@ package addons
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,49 +190,17 @@ func resumeSummarize(transcription, userPrompt string) (string, error) {
 		instruction += ` Adicionalmente, el usuario ha solicitado que apliques esta condición/enfoque a tu resumen: "` + userPrompt + `".`
 	}
 
-	payload := map[string]any{
-		"model": "deepseek-v4-flash",
-		"messages": []map[string]string{
-			{"role": "system", "content": instruction},
-			{"role": "user", "content": transcription},
+	payload := llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": instruction},
+			map[string]any{"role": "user", "content": transcription},
 		},
+		Timeout:       90 * time.Second,
+		HTTP:          resumeHTTP,
+		FallbackURL:   resumeDeepSeekURL,
+		FallbackModel: "deepseek-v4-flash",
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, resumeDeepSeekURL, bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := resumeHTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", errors.New("Fallo en la respuesta de DeepSeek")
-	}
-
-	var data struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", err
-	}
-	if len(data.Choices) == 0 {
-		return "", errors.New("Fallo en la respuesta de DeepSeek")
-	}
-	return strings.TrimSpace(data.Choices[0].Message.Content), nil
+	return llmChat(context.Background(), payload)
 }
 
 // resumeExtractAudioFFmpeg guarda el vídeo, valida con ffprobe que tenga pista

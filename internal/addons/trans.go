@@ -2,12 +2,12 @@ package addons
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -83,50 +83,18 @@ func transTranscribir(data []byte) (string, error) {
 	return parsed.Text, nil
 }
 
-// transLimpiar pide a DeepSeek la limpieza del texto (lógica .tri).
+// transLimpiar pide al LLM la limpieza del texto (lógica .tri).
 func transLimpiar(texto string) (string, error) {
-	payload := map[string]any{
-		"model": "deepseek-v4-flash",
-		"messages": []map[string]string{
-			{"role": "system", "content": transDeepSeekSystemPrompt},
-			{"role": "user", "content": texto},
+	return llmChat(context.Background(), llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": transDeepSeekSystemPrompt},
+			map[string]any{"role": "user", "content": texto},
 		},
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, transDeepSeekURL, bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-	req.Header.Set("Content-Type", "application/json")
-
-	res, err := transHTTPClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("Fallo en la respuesta de DeepSeek")
-	}
-
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return "", err
-	}
-	if len(parsed.Choices) == 0 {
-		return "", fmt.Errorf("DeepSeek no devolvió opciones")
-	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+		Timeout:       60 * time.Second,
+		HTTP:          transHTTPClient,
+		FallbackURL:   transDeepSeekURL,
+		FallbackModel: "deepseek-v4-flash",
+	})
 }
 
 // transProcesar ejecuta el flujo una vez detectado el audio.

@@ -236,7 +236,7 @@ func (Unread) Handle(ctx *core.Context) error {
 	}
 
 	apiKey := os.Getenv("DEEPSEEK_API_KEY")
-	if apiKey == "" {
+	if !llmAvailable() {
 		return ctx.React("❌")
 	}
 
@@ -294,62 +294,19 @@ func unreadParseIntPrefix(s string) int {
 
 // ─── DeepSeek ───────────────────────────────────────────────────────────────
 
-type unreadChatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type unreadChatRequest struct {
-	Model       string              `json:"model"`
-	Messages    []unreadChatMessage `json:"messages"`
-	Temperature float64             `json:"temperature"`
-}
-
-type unreadChatResponse struct {
-	Choices []struct {
-		Message unreadChatMessage `json:"message"`
-	} `json:"choices"`
-}
-
 func unreadDeepSeekSummary(apiKey, formatted string) (string, error) {
-	body := unreadChatRequest{
-		Model: "deepseek-chat",
-		Messages: []unreadChatMessage{
-			{Role: "system", Content: unreadSystemPrmpt},
-			{Role: "user", Content: formatted},
+	temperatura := 0.3
+	return llmChat(context.Background(), llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": unreadSystemPrmpt},
+			map[string]any{"role": "user", "content": formatted},
 		},
-		Temperature: 0.3,
-	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return "", err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.deepseek.com/chat/completions", bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("DeepSeek HTTP %d", res.StatusCode)
-	}
-	var parsed unreadChatResponse
-	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return "", err
-	}
-	if len(parsed.Choices) == 0 {
-		return "", errors.New("respuesta vacía de DeepSeek")
-	}
-	return parsed.Choices[0].Message.Content, nil
+		Temperature:   &temperatura,
+		Timeout:       30 * time.Second,
+		HTTP:          http.DefaultClient,
+		FallbackKey:   apiKey,
+		FallbackModel: "deepseek-chat",
+	})
 }
 
 // ─── Groq (transcripción de audios) ─────────────────────────────────────────

@@ -2,6 +2,7 @@ package addons
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,48 +234,23 @@ func cordialTranscribir(mp3 []byte) (string, []cordialWord, error) {
 	return parsed.Text, parsed.Words, nil
 }
 
-// cordialAnalizar pide a DeepSeek los reemplazos cordiales.
+// cordialAnalizar pide al LLM los reemplazos cordiales.
 func cordialAnalizar(texto string) ([]cordialReplacement, error) {
-	payload := map[string]any{
-		"model": "deepseek-chat",
-		"messages": []map[string]string{
-			{"role": "system", "content": cordialSystemPrompt},
-			{"role": "user", "content": texto},
+	temperatura := 0.3
+	content, err := llmChat(context.Background(), llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": cordialSystemPrompt},
+			map[string]any{"role": "user", "content": texto},
 		},
-		"temperature": 0.3,
-	}
-	raw, err := json.Marshal(payload)
+		Temperature:   &temperatura,
+		Timeout:       120 * time.Second,
+		HTTP:          cordialHTTPClient,
+		FallbackURL:   cordialDeepSeekURL,
+		FallbackModel: "deepseek-chat",
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	req, err := http.NewRequest(http.MethodPost, cordialDeepSeekURL, bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-
-	res, err := cordialHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-
-	var parsed struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&parsed); err != nil {
-		return nil, err
-	}
-	if len(parsed.Choices) == 0 {
-		return nil, errors.New("DeepSeek no devolvió opciones")
-	}
-	content := parsed.Choices[0].Message.Content
 	content = strings.ReplaceAll(content, "```json", "")
 	content = strings.ReplaceAll(content, "```", "")
 	content = strings.TrimSpace(content)

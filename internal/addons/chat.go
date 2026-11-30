@@ -59,7 +59,6 @@ const (
 // URLs y cliente inyectables para pruebas sin red.
 var (
 	chatHTTP           = &http.Client{Timeout: 90 * time.Second}
-	chatDeepSeekBase   = "https://api.deepseek.com"
 	chatYouURL         = "https://ydc-index.io/v1/search"
 	chatAniListURL     = "https://graphql.anilist.co"
 	chatGeocodeURL     = "https://geocoding-api.open-meteo.com/v1/search"
@@ -77,8 +76,6 @@ func chatHistoryPath() string {
 	}
 	return core.DataPath("assets", "chatHistory.json")
 }
-
-func chatDeepSeekChatURL() string { return chatDeepSeekBase + "/chat/completions" }
 
 // ─── Owner ─────────────────────────────────────────────────────────────────
 
@@ -1057,49 +1054,18 @@ func chatAnalyzeImage(buffer []byte, mimetype, question string) (string, error) 
 	}
 	dataURL := "data:" + mimetype + ";base64," + base64.StdEncoding.EncodeToString(buffer)
 
-	payload, _ := json.Marshal(map[string]any{
-		"model": "deepseek-v4-flash-vision-exp",
-		"messages": []map[string]any{
-			{"role": "system", "content": "Eres un analista visual preciso. Describe lo esencial de la imagen en función de la consulta del usuario. Si contiene texto, transcríbelo completo."},
-			{"role": "user", "content": []map[string]any{
+	return llmChat(context.Background(), llmRequest{
+		Messages: []any{
+			map[string]any{"role": "system", "content": "Eres un analista visual preciso. Describe lo esencial de la imagen en función de la consulta del usuario. Si contiene texto, transcríbelo completo."},
+			map[string]any{"role": "user", "content": []map[string]any{
 				{"type": "text", "text": question},
 				{"type": "image_url", "image_url": map[string]any{"url": dataURL}},
 			}},
 		},
+		Timeout:       90 * time.Second,
+		HTTP:          chatHTTP,
+		FallbackModel: "deepseek-v4-flash-vision-exp",
 	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatDeepSeekChatURL(), bytes.NewReader(payload))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := chatHTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("DeepSeek Vision HTTP %d", resp.StatusCode)
-	}
-
-	var data struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", err
-	}
-	if len(data.Choices) == 0 {
-		return "", nil
-	}
-	return data.Choices[0].Message.Content, nil
 }
 
 // chatExtractDocumentText replica la selección de formatos del addon original.
@@ -2059,46 +2025,17 @@ func chatToFloat(v any) (float64, bool) {
 }
 
 func chatCallDeepSeek(messages []any, tools []map[string]any, withTools bool) (map[string]any, error) {
-	body := map[string]any{"model": "deepseek-v4-flash", "messages": messages}
+	req := llmRequest{
+		Messages:      messages,
+		Timeout:       90 * time.Second,
+		HTTP:          chatHTTP,
+		FallbackModel: "deepseek-v4-flash",
+	}
 	if withTools {
-		body["tools"] = tools
-		body["tool_choice"] = "auto"
+		req.Tools = tools
+		req.ToolChoice = "auto"
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, chatDeepSeekChatURL(), bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("DEEPSEEK_API_KEY"))
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := chatHTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("DeepSeek error: %d", resp.StatusCode)
-	}
-
-	var data struct {
-		Choices []struct {
-			Message map[string]any `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return nil, err
-	}
-	if len(data.Choices) == 0 {
-		return nil, errors.New("DeepSeek sin choices")
-	}
-	return data.Choices[0].Message, nil
+	return llmChatMessage(context.Background(), req)
 }
 
 func chatSystemPromptText() string {
