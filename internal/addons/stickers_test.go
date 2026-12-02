@@ -2,9 +2,12 @@ package addons
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStickersCommands(t *testing.T) {
@@ -64,13 +67,16 @@ func TestStickersFilterChain(t *testing.T) {
 	}
 
 	esfera := stickersFilterChain(false, "spherical", false)
-	if !strings.Contains(esfera, "geq=") {
-		t.Fatalf("filtro esférico inesperado: %s", esfera)
+	if strings.Contains(esfera, "geq=") || stickerMaskKind("spherical") != "spherical" {
+		t.Fatalf("máscara esférica inesperada: %s", esfera)
 	}
 
 	borde := stickersFilterChain(false, "border", false)
-	if !strings.Contains(borde, "geq=") {
-		t.Fatalf("filtro borde inesperado: %s", borde)
+	if strings.Contains(borde, "geq=") || stickerMaskKind("border") != "border" {
+		t.Fatalf("máscara borde inesperada: %s", borde)
+	}
+	if stickerMaskKind("none") != "" {
+		t.Fatal("sin forma no debe haber máscara")
 	}
 }
 
@@ -152,7 +158,7 @@ func TestStickersProcessAnimatedNuncaExcedeLimite(t *testing.T) {
 	}
 	prevExec := stickersExec
 	stickersExec = func(_ context.Context, name string, arg ...string) *exec.Cmd {
-		if name == "ffmpeg" && len(arg) > 0 && arg[0] == "-framerate" {
+		if name == "ffmpeg" && len(arg) > 0 {
 			return exec.Command("dd", "if=/dev/zero", "of="+arg[len(arg)-1], "bs=1048576", "count=2")
 		}
 		return exec.Command("true")
@@ -166,5 +172,36 @@ func TestStickersProcessAnimatedNuncaExcedeLimite(t *testing.T) {
 	}
 	if len(out) > 0 {
 		t.Fatalf("no debe devolver datos cuando no cabe: %d bytes", len(out))
+	}
+}
+
+func TestStickerSweepEliminaRestosViejos(t *testing.T) {
+	root := stickerTempRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	viejo := filepath.Join(root, "run-test-viejo")
+	nuevo := filepath.Join(root, "run-test-nuevo")
+	for _, dir := range []string{viejo, nuevo} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	antiguo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(viejo, antiguo, antiguo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(viejo)
+		_ = os.RemoveAll(nuevo)
+	})
+
+	stickerSweepNow()
+
+	if _, err := os.Stat(viejo); !os.IsNotExist(err) {
+		t.Fatalf("el directorio viejo debía eliminarse: %v", err)
+	}
+	if _, err := os.Stat(nuevo); err != nil {
+		t.Fatalf("el directorio reciente no debía eliminarse: %v", err)
 	}
 }

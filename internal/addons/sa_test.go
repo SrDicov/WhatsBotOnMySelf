@@ -2,6 +2,7 @@ package addons
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"image/png"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,6 +251,30 @@ func saTestUpload(tag string) whatsmeow.UploadResponse {
 	}
 }
 
+func TestSaPruneExpiredLiberaSesionesYCooldowns(t *testing.T) {
+	saResetSessions()
+	saResetCooldowns()
+	base := time.Now()
+	prevNow := saNow
+	saNow = func() time.Time { return base }
+	t.Cleanup(func() { saNow = prevNow; saResetSessions(); saResetCooldowns() })
+
+	saPutSession("chat", "user", saSession{Audio: []byte("x")})
+	saCooldownMu.Lock()
+	saCooldowns["user"] = base.Add(time.Second)
+	saCooldownMu.Unlock()
+
+	saNow = func() time.Time { return base.Add(3 * time.Minute) }
+	saPruneExpired()
+
+	if len(saSessions) != 0 {
+		t.Fatalf("quedaron %d sesiones vencidas", len(saSessions))
+	}
+	if len(saCooldowns) != 0 {
+		t.Fatalf("quedaron %d cooldowns vencidos", len(saCooldowns))
+	}
+}
+
 func TestSaBuildAudioStickerWrap134(t *testing.T) {
 	webp := saTestUpload("webp")
 	audio := saTestUpload("ogg")
@@ -403,17 +429,20 @@ func TestSaWaveImage(t *testing.T) {
 }
 
 func TestSaBuildWebPReutilizaSticker(t *testing.T) {
-	prevProbe := saProbeFn
-	saProbeFn = func(string) saProbeInfo { return saProbeInfo{Width: 512, Height: 512, HasVideo: true} }
-	t.Cleanup(func() { saProbeFn = prevProbe })
-
-	original := make([]byte, 40)
-	copy(original[0:4], "RIFF")
-	copy(original[8:12], "WEBP")
-	copy(original[12:16], "VP8X")
-	original[24], original[25] = 0xFF, 0x01 // 512
-	original[27], original[28] = 0xFF, 0x01 // 512
-	v := &saVisual{Data: original, Mimetype: "image/webp", Animated: false, IsSticker: true, IsVideo: true}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no disponible")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "in.webp")
+	cmd := exec.Command("ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=512x512", "-frames:v", "1", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &saVisual{Data: original, Mimetype: "image/webp", Animated: false, IsSticker: true}
 	plan := saPlanFor(false)
 	budget, finalLimit, err := saWebPBudget(plan, 0)
 	if err != nil {
@@ -423,8 +452,80 @@ func TestSaBuildWebPReutilizaSticker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("saBuildWebP: %v", err)
 	}
-	if !bytes.Equal(out, original) {
-		t.Fatalf("debía reutilizar el sticker: %q", out)
+	if !bytes.Contains(out, []byte("EXIF")) {
+		t.Fatal("debía conservar el sticker y añadir EXIF")
+	}
+	chunksIn, err := parseWebPChunks(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunksOut, err := parseWebPChunks(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idxIn := webpChunkIndex(chunksIn, "VP8 ")
+	if idxIn < 0 {
+		idxIn = webpChunkIndex(chunksIn, "VP8L")
+	}
+	idxOut := webpChunkIndex(chunksOut, "VP8 ")
+	if idxOut < 0 {
+		idxOut = webpChunkIndex(chunksOut, "VP8L")
+	}
+	if idxIn < 0 || idxOut < 0 || !bytes.Equal(chunksIn[idxIn].data, chunksOut[idxOut].data) {
+		t.Fatal("no debía recodificar el sticker original")
+	}
+}
+
+func TestSaBuildFromVisualNoDobleAudio(t *testing.T) {
+	for _, bin := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s no disponible", bin)
+		}
+	}
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "in.mp4")
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=12",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "1", "-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", videoPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("no se pudo generar el vídeo: %v (%s)", err, out)
+	}
+	video, err := os.ReadFile(videoPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prevProbe, prevExec := saProbeFn, saExec
+	saProbeFn = func(string) saProbeInfo {
+		return saProbeInfo{Duration: 1, FPS: 12, Width: 160, Height: 120, HasVideo: true, HasAudio: true}
+	}
+	var libopus int64
+	saExec = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		if name == "ffmpeg" {
+			for _, a := range args {
+				if a == "libopus" {
+					atomic.AddInt64(&libopus, 1)
+					break
+				}
+			}
+		}
+		return prevExec(ctx, name, args...)
+	}
+	t.Cleanup(func() { saProbeFn, saExec = prevProbe, prevExec })
+
+	plan := saPlanFor(true)
+	_, ogg, _, err := saBuildFromVisual(
+		&saVisual{Data: video, Mimetype: "video/mp4", Animated: true, IsVideo: true},
+		nil, 0, false, true, plan, saArgs{Shape: "none", Mode: "default"}, 0, 1, 1)
+	if err != nil {
+		t.Fatalf("saBuildFromVisual: %v", err)
+	}
+	if len(ogg) == 0 {
+		t.Fatal("no se generó OGG")
+	}
+	if got := atomic.LoadInt64(&libopus); got != 1 {
+		t.Fatalf("libopus ejecutado %d veces, esperaba 1", got)
 	}
 }
 
@@ -648,13 +749,13 @@ func TestSaVisualFilterEfectos(t *testing.T) {
 	}
 
 	spherical := saVisualFilter(saArgs{Shape: "spherical", Crop: true})
-	if !strings.Contains(spherical, "geq=") || !strings.Contains(spherical, "min(W,H)/2") {
-		t.Fatalf("filtro spherical inesperado: %s", spherical)
+	if strings.Contains(spherical, "geq=") || saVisualMask(saArgs{Shape: "spherical"}) != "spherical" {
+		t.Fatalf("máscara spherical inesperada: %s", spherical)
 	}
 
 	border := saVisualFilter(saArgs{Shape: "border"})
-	if !strings.Contains(border, "geq=") || !strings.Contains(border, "min(W,H)*0.1") {
-		t.Fatalf("filtro border inesperado: %s", border)
+	if strings.Contains(border, "geq=") || saVisualMask(saArgs{Shape: "border"}) != "border" {
+		t.Fatalf("máscara border inesperada: %s", border)
 	}
 
 	if saNeedsVisualTransform(saArgs{Shape: "none"}) {
@@ -800,10 +901,8 @@ func TestSaExifBlobWhatsAppFormat(t *testing.T) {
 }
 
 func TestSaApplyExifChunkWebP(t *testing.T) {
-	for _, bin := range []string{"ffmpeg", "webpmux"} {
-		if _, err := exec.LookPath(bin); err != nil {
-			t.Skipf("%s no disponible", bin)
-		}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no disponible")
 	}
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.webp")
@@ -848,6 +947,57 @@ func TestSaApplyExifChunkWebP(t *testing.T) {
 	}
 	if !json.Valid(exif[22:]) {
 		t.Fatalf("JSON inválido en el chunk: %q", exif[22:])
+	}
+	if texto, _, ok := debugStEXIFJSON(out); !ok || !json.Valid([]byte(texto)) {
+		t.Fatalf("el parser de debug_st no leyó el EXIF: ok=%v %q", ok, texto)
+	}
+}
+
+func TestStickerInjectEXIFAllWebPTypes(t *testing.T) {
+	exif := saExifBlob("PackX", "PubY")
+
+	vp8 := make([]byte, 30)
+	vp8[3], vp8[4], vp8[5] = 0x9d, 0x01, 0x2a
+	binary.LittleEndian.PutUint16(vp8[6:8], 512)
+	binary.LittleEndian.PutUint16(vp8[8:10], 512)
+
+	vp8l := make([]byte, 10)
+	vp8l[0] = 0x2f
+	bits := uint32(511) | uint32(511)<<14
+	binary.LittleEndian.PutUint32(vp8l[1:5], bits)
+
+	vp8x := make([]byte, 10)
+	writeUint24(vp8x[4:7], 511)
+	writeUint24(vp8x[7:10], 511)
+
+	casos := map[string][]byte{
+		"VP8":  buildWebP([]webpChunk{{id: "VP8 ", data: vp8}}),
+		"VP8L": buildWebP([]webpChunk{{id: "VP8L", data: vp8l}}),
+		"VP8X": buildWebP([]webpChunk{{id: "VP8X", data: vp8x}, {id: "ANIM", data: make([]byte, 6)}}),
+	}
+	for nombre, entrada := range casos {
+		salida, err := stickerInjectEXIF(entrada, exif)
+		if err != nil {
+			t.Fatalf("%s: %v", nombre, err)
+		}
+		chunks, err := parseWebPChunks(salida)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", nombre, err)
+		}
+		idx := webpChunkIndex(chunks, "VP8X")
+		if idx < 0 || len(chunks[idx].data) < 10 || chunks[idx].data[0]&0x08 == 0 {
+			t.Fatalf("%s: VP8X sin flag EXIF: %#v", nombre, chunks)
+		}
+		exifIdx := webpChunkIndex(chunks, "EXIF")
+		if exifIdx < 0 || !bytes.Equal(chunks[exifIdx].data, exif) {
+			t.Fatalf("%s: chunk EXIF incorrecto", nombre)
+		}
+		if int(binary.LittleEndian.Uint32(salida[4:8])) != len(salida)-8 {
+			t.Fatalf("%s: tamaño RIFF incorrecto", nombre)
+		}
+		if w, h, ok := saWebPDims(salida); !ok || w != 512 || h != 512 {
+			t.Fatalf("%s: dimensiones %dx%d ok=%v", nombre, w, h, ok)
+		}
 	}
 }
 

@@ -1,8 +1,6 @@
 package addons
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math"
@@ -52,7 +50,7 @@ func stickersApplyExif(webp []byte) []byte {
 var (
 	stickersExec            = exec.CommandContext
 	stickersProbe           = stickersProbeDefault
-	stickersMkdirTemp       = os.MkdirTemp
+	stickersMkdirTemp       = func(string, string) (string, error) { return stickerNewWorkDir() }
 	stickersRemoveAll       = os.RemoveAll
 	stickersNow             = time.Now
 	stickersRandN           = rand.IntN
@@ -116,9 +114,6 @@ func (Stickers) Handle(ctx *core.Context) error {
 	if ctx == nil {
 		return nil
 	}
-	cacheDir := core.DataPath("cache")
-	_ = os.MkdirAll(cacheDir, 0o755)
-
 	normalizedArgs := stickersNormalizeArgs(ctx.Args)
 	jid := ctx.ChatJID().String()
 
@@ -192,7 +187,7 @@ func (Stickers) Handle(ctx *core.Context) error {
 		if strings.Contains(mimetype, "webp") {
 			ext = "webp"
 		}
-		final, err = stickersProcessStatic(data, parsed.Crop, parsed.Shape, cacheDir, uniqueID, stickersStaticLimit, ext, parsed.Stretch)
+		final, err = stickersProcessStatic(data, parsed.Crop, parsed.Shape, "", uniqueID, stickersStaticLimit, ext, parsed.Stretch)
 	} else {
 		ext := "mp4"
 		if isGif {
@@ -200,7 +195,7 @@ func (Stickers) Handle(ctx *core.Context) error {
 		} else if isAnimatedSticker {
 			ext = "webp"
 		}
-		final, err = stickersProcessAnimated(data, parsed.Mode, parsed.Crop, parsed.Reverse, parsed.Shape, cacheDir, uniqueID, ext, stickersAnimatedLimit, isGif, parsed.Stretch)
+		final, err = stickersProcessAnimated(data, parsed.Mode, parsed.Crop, parsed.Reverse, parsed.Shape, "", uniqueID, ext, stickersAnimatedLimit, isGif, parsed.Stretch)
 	}
 	if err != nil {
 		slog.Error("Error en addon de stickers", "error", err)
@@ -329,11 +324,26 @@ func stickersIsViewOnce(msg *waE2E.Message) bool {
 }
 
 // stickersAddToSession añade un medio a la colección activa (usado por el listener).
+const (
+	stickersMaxCollectionItems = 60
+	stickersMaxCollectionBytes = 200 << 20
+)
+
 func stickersAddToSession(jid string, data []byte, mimetype string, animated bool) bool {
 	stickersMu.Lock()
 	defer stickersMu.Unlock()
 	session, ok := stickersSessions[jid]
 	if !ok || !session.IsActive {
+		return false
+	}
+	if len(session.Buffers) >= stickersMaxCollectionItems {
+		return false
+	}
+	total := 0
+	for _, item := range session.Buffers {
+		total += len(item.Buffer)
+	}
+	if total+len(data) > stickersMaxCollectionBytes {
 		return false
 	}
 	session.Buffers = append(session.Buffers, stickersBuffer{Buffer: data, Mimetype: mimetype, IsAnimatedSticker: animated})
@@ -348,6 +358,8 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 	args := append([]string(nil), session.Args...)
 	client := session.Client
 	invoker := session.Invoker
+	session.Buffers = nil
+	session.IsActive = false
 	stickersMu.Unlock()
 
 	ctx := &core.Context{Client: client, Message: invoker}
@@ -357,11 +369,10 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 	}
 
 	parsed := stickersParseArgs(args)
-	cacheDir := core.DataPath("cache")
-	_ = os.MkdirAll(cacheDir, 0o755)
 
 	processed := 0
-	for _, item := range buffers {
+	for i := range buffers {
+		item := &buffers[i]
 		isGif := item.Mimetype == "image/gif"
 		isVideo := strings.HasPrefix(item.Mimetype, "video/")
 		isAnimatedInput := isGif || isVideo || item.IsAnimatedSticker
@@ -374,7 +385,7 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 			if strings.Contains(item.Mimetype, "webp") {
 				ext = "webp"
 			}
-			final, err = stickersProcessStatic(item.Buffer, parsed.Crop, parsed.Shape, cacheDir, uniqueID, stickersStaticLimit, ext, parsed.Stretch)
+			final, err = stickersProcessStatic(item.Buffer, parsed.Crop, parsed.Shape, "", uniqueID, stickersStaticLimit, ext, parsed.Stretch)
 		} else {
 			ext := "mp4"
 			if isGif {
@@ -382,8 +393,9 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 			} else if item.IsAnimatedSticker {
 				ext = "webp"
 			}
-			final, err = stickersProcessAnimated(item.Buffer, parsed.Mode, parsed.Crop, parsed.Reverse, parsed.Shape, cacheDir, uniqueID, ext, stickersAnimatedLimit, isGif, parsed.Stretch)
+			final, err = stickersProcessAnimated(item.Buffer, parsed.Mode, parsed.Crop, parsed.Reverse, parsed.Shape, "", uniqueID, ext, stickersAnimatedLimit, isGif, parsed.Stretch)
 		}
+		item.Buffer = nil
 
 		limit := stickersStaticLimit
 		if isAnimatedInput {
@@ -411,25 +423,7 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 // ─── Filtros y fps ──────────────────────────────────────────────────────────
 
 func stickersFilterChain(isCrop bool, shapeMode string, isStretch bool) string {
-	rgb := "r='p(X,Y)':g='p(X,Y)':b='p(X,Y)'"
-	shape := ""
-	switch shapeMode {
-	case "spherical":
-		shape = ",geq=" + rgb + ":a='p(X,Y)*lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(min(W,H)/2)*(min(W,H)/2))'"
-	case "border":
-		r := "(min(W,H)*0.1)"
-		dx := "max(0,abs(X-W/2)-(W/2-" + r + "))"
-		dy := "max(0,abs(Y-H/2)-(H/2-" + r + "))"
-		shape = ",geq=" + rgb + ":a='p(X,Y)*lte(" + dx + "*" + dx + "+" + dy + "*" + dy + "," + r + "*" + r + ")'"
-	}
-
-	if isStretch {
-		return "scale=512:512,format=rgba" + shape
-	}
-	if isCrop {
-		return "scale='max(512,iw*512/ih)':'max(512,ih*512/iw)',format=rgba,crop=512:512" + shape
-	}
-	return "scale=512:512:force_original_aspect_ratio=decrease,format=rgba" + shape + ",pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+	return stickerVisualFilter(isCrop, shapeMode, isStretch)
 }
 
 func stickersCalcTargetFps(mode string, duration, sourceFps float64) int {
@@ -460,45 +454,9 @@ func stickersCalcTargetFps(mode string, duration, sourceFps float64) int {
 	return base
 }
 
-// stickersProbeDefault usa ffprobe con los mismos datos que fluent-ffmpeg.
+// stickersProbeDefault usa ffprobe con recursos y timeout acotados.
 func stickersProbeDefault(filePath string) (float64, int) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	out, err := stickersExec(ctx, "ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", filePath).Output()
-	if err != nil {
-		return 9.9, 24
-	}
-	var parsed struct {
-		Format struct {
-			Duration string `json:"duration"`
-		} `json:"format"`
-		Streams []struct {
-			CodecType  string `json:"codec_type"`
-			RFrameRate string `json:"r_frame_rate"`
-		} `json:"streams"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return 9.9, 24
-	}
-	duration := 9.9
-	if v, err := strconv.ParseFloat(parsed.Format.Duration, 64); err == nil {
-		duration = v
-	}
-	fps := 24.0
-	for _, s := range parsed.Streams {
-		if s.CodecType == "video" && s.RFrameRate != "" {
-			parts := strings.Split(s.RFrameRate, "/")
-			if len(parts) == 2 && parts[1] != "0" {
-				a, errA := strconv.ParseFloat(parts[0], 64)
-				b, errB := strconv.ParseFloat(parts[1], 64)
-				if errA == nil && errB == nil && b != 0 {
-					fps = a / b
-				}
-			}
-			break
-		}
-	}
-	return duration, int(math.Round(fps))
+	return stickerProbeFile(filePath)
 }
 
 // ─── Construcción de argumentos ffmpeg ──────────────────────────────────────
@@ -532,63 +490,37 @@ func stickersEncodeArgs(framesPattern, output string, fps, q int) []string {
 // ─── Procesamiento estático ─────────────────────────────────────────────────
 
 func stickersProcessStatic(buffer []byte, isCrop bool, shapeMode, diskDir, uniqueID string, sizeLimit int, ext string, isStretch bool) ([]byte, error) {
-	inputPath := filepath.Join(diskDir, "in_static_"+uniqueID+"."+ext)
-	outputPath := filepath.Join(diskDir, "out_static_"+uniqueID+".webp")
-	defer os.Remove(inputPath)
-	defer os.Remove(outputPath)
+	_ = diskDir
+	workDir, err := stickerNewWorkDir()
+	if err != nil {
+		return nil, err
+	}
+	defer stickerRemoveWorkDir(workDir)
 
+	inputPath := filepath.Join(workDir, "in_"+uniqueID+"."+ext)
+	outputPath := filepath.Join(workDir, "out_"+uniqueID+".webp")
 	if err := os.WriteFile(inputPath, buffer, 0o600); err != nil {
 		return nil, err
 	}
-
-	targetSize := float64(sizeLimit) * 0.90
-	filterChain := stickersFilterChain(isCrop, shapeMode, isStretch)
-	qMin, qMax := 10, 100
-	var best []byte
-	bestDiff := math.Inf(1)
-
-	for i := 0; i < 3; i++ {
-		q := (qMin + qMax) / 2
-		if _, err := stickersExec(context.Background(), "ffmpeg", stickersStaticArgs(inputPath, outputPath, filterChain, q)...).CombinedOutput(); err != nil {
-			return nil, err
-		}
-		current, err := os.ReadFile(outputPath)
-		if err != nil {
-			return nil, err
-		}
-		size := float64(len(current))
-		diff := math.Abs(targetSize - size)
-		if len(current) <= sizeLimit && diff < bestDiff {
-			best = current
-			bestDiff = diff
-		}
-		if size > targetSize {
-			qMax = q - 1
-		} else {
-			qMin = q + 1
-		}
-	}
-	if best != nil {
-		return best, nil
-	}
-	return nil, fmt.Errorf("no se pudo ajustar el sticker estático al tamaño permitido")
+	filter := stickerVisualFilter(isCrop, shapeMode, isStretch)
+	mask := stickerMaskKind(shapeMode)
+	return stickerEncodeStaticFile(inputPath, outputPath, filter, mask, sizeLimit, workDir)
 }
 
 // ─── Procesamiento animado ──────────────────────────────────────────────────
 
 func stickersProcessAnimated(buffer []byte, mode string, isCrop, isReverse bool, shapeMode, diskDir, uniqueID, ext string, sizeLimit int, isGif, isStretch bool) ([]byte, error) {
-	workDir, err := stickersMkdirTemp("", "stk_")
+	_ = diskDir
+	_ = isGif
+	workDir, err := stickerNewWorkDir()
 	if err != nil {
 		return nil, err
 	}
-	defer stickersRemoveAll(workDir)
+	defer stickerRemoveWorkDir(workDir)
 
 	inputPath := filepath.Join(workDir, "in_"+uniqueID+"."+ext)
 	outputPath := filepath.Join(workDir, "out_"+uniqueID+".webp")
 	framesDir := filepath.Join(workDir, "frames")
-	if err := os.MkdirAll(framesDir, 0o755); err != nil {
-		return nil, err
-	}
 	if err := os.WriteFile(inputPath, buffer, 0o600); err != nil {
 		return nil, err
 	}
@@ -610,72 +542,23 @@ func stickersProcessAnimated(buffer []byte, mode string, isCrop, isReverse bool,
 	}
 	targetFps := stickersCalcTargetFps(mode, expectedFinalDuration, float64(sourceFps))
 
-	filterChain := stickersFilterChain(isCrop, shapeMode, isStretch)
-	framesPattern := filepath.Join(framesDir, "frame_%04d.png")
-
-	if _, err := stickersExec(context.Background(), "ffmpeg", stickersExtractFramesArgs(inputPath, framesPattern, targetFps, trimDuration, filterChain, ext)...).CombinedOutput(); err != nil {
-		return nil, err
-	}
-
-	framePrefix := "frame_%04d.png"
-	if isReverse {
-		if err := stickersReverseFrames(framesDir); err != nil {
-			return nil, err
-		}
-		framePrefix = "loop_%04d.png"
-	}
-
-	targetSize := float64(sizeLimit) * 0.90
-	margin := float64(sizeLimit) * 0.05
-	qMin, qMax := 0, 100
-	var best []byte
-	bestDiff := math.Inf(1)
-	frameDelay := int(math.Round(1000 / float64(targetFps)))
-	encodePattern := filepath.Join(framesDir, framePrefix)
-
-	for i := 0; i < 4; i++ {
-		q := (qMin + qMax) / 2
-		if isGif {
-			files, _ := filepath.Glob(filepath.Join(framesDir, "*.png"))
-			sort.Strings(files)
-			if len(files) == 0 {
-				return nil, fmt.Errorf("Fallo en img2webp: no hay frames")
-			}
-			args := []string{"-loop", "0", "-lossy", "-m", "4", "-q", strconv.Itoa(q), "-d", strconv.Itoa(frameDelay)}
-			args = append(args, files...)
-			args = append(args, "-o", outputPath)
-			if _, err := stickersExec(context.Background(), "img2webp", args...).CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("Fallo en img2webp: %w", err)
-			}
-		} else {
-			if _, err := stickersExec(context.Background(), "ffmpeg", stickersEncodeArgs(encodePattern, outputPath, targetFps, q)...).CombinedOutput(); err != nil {
-				return nil, err
-			}
-		}
-
-		current, err := os.ReadFile(outputPath)
-		if err != nil {
-			return nil, err
-		}
-		size := float64(len(current))
-		diff := math.Abs(targetSize - size)
-		if len(current) <= sizeLimit && diff < bestDiff {
-			best = current
-			bestDiff = diff
-		}
-		if size >= targetSize-margin && size <= targetSize+margin {
-			break
-		}
-		if size > targetSize {
-			qMax = q - 1
-		} else {
-			qMin = q + 1
-		}
-	}
-	if best != nil {
-		return best, nil
-	}
-	return nil, fmt.Errorf("no se pudo ajustar el sticker animado al tamaño permitido")
+	return stickerEncodeAnimatedFile(stickerAnimatedOptions{
+		InputPath:  inputPath,
+		OutputPath: outputPath,
+		FramesDir:  framesDir,
+		WorkDir:    workDir,
+		Filter:     stickerVisualFilter(isCrop, shapeMode, isStretch),
+		MaskKind:   stickerMaskKind(shapeMode),
+		FPS:        targetFps,
+		Start:      0,
+		Duration:   trimDuration,
+		Reverse:    isReverse,
+		Budget:     sizeLimit,
+		StartQ:     75,
+		MinQ:       0,
+		MaxQ:       100,
+		LowRatio:   0.85,
+	})
 }
 
 // stickersReverseFrameSequence replica el mapeo de frames del original.
@@ -727,6 +610,9 @@ func stickersReverseFrames(framesDir string) error {
 		}
 		src := filepath.Join(framesDir, frames[srcIdx])
 		dst := filepath.Join(framesDir, fmt.Sprintf("loop_%04d.png", i+1))
+		if err := os.Link(src, dst); err == nil {
+			continue
+		}
 		data, err := os.ReadFile(src)
 		if err != nil {
 			return err
@@ -783,6 +669,7 @@ func stickersIsStickerCommand(text string) bool {
 }
 
 func stickersInit(client *whatsmeow.Client, st *store.Store) error {
+	stickerSweepStart()
 	if client == nil {
 		return nil
 	}

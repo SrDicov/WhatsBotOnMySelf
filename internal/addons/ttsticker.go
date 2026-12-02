@@ -37,7 +37,7 @@ type ttstOptions struct {
 
 var (
 	ttstProcessFn  = extractor.Process
-	ttstMkdirTemp  = os.MkdirTemp
+	ttstMkdirTemp  = func(string, string) (string, error) { return stickerNewWorkDir() }
 	ttstRemoveAll  = os.RemoveAll
 	ttstExtractFn  = ttstExtractMedia
 	ttstStaticFn   = stickersProcessStatic

@@ -54,8 +54,8 @@ var (
 	saNow       = time.Now
 	saExec      = exec.CommandContext
 	saLookPath  = exec.LookPath
-	saMkdirTemp = os.MkdirTemp
-	saRemoveAll = os.RemoveAll
+	saMkdirTemp = func(string, string) (string, error) { return stickerNewWorkDir() }
+	saRemoveAll = stickerRemoveWorkDir
 	saProbeFn   = saProbeDefault
 
 	saUploadFn = func(client *whatsmeow.Client, data []byte, mt whatsmeow.MediaType) (whatsmeow.UploadResponse, error) {
@@ -153,6 +153,39 @@ func saResetSessions() {
 	saMu.Lock()
 	saSessions = map[string]saSession{}
 	saMu.Unlock()
+}
+
+var saCleanupOnce sync.Once
+
+// saPruneExpired libera sesiones y cooldowns vencidos aunque nadie consulte.
+func saPruneExpired() {
+	now := saNow()
+	saMu.Lock()
+	for key, s := range saSessions {
+		if !s.Expires.IsZero() && now.After(s.Expires) {
+			delete(saSessions, key)
+		}
+	}
+	saMu.Unlock()
+	saCooldownMu.Lock()
+	for key, until := range saCooldowns {
+		if now.After(until) {
+			delete(saCooldowns, key)
+		}
+	}
+	saCooldownMu.Unlock()
+}
+
+func saCleanupStart() {
+	saCleanupOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				saPruneExpired()
+			}
+		}()
+	})
 }
 
 // ─── Cooldown (15 s por usuario, dueños exentos) ────────────────────────────
@@ -393,10 +426,10 @@ type saProbeInfo struct {
 }
 
 func saProbeDefault(path string) saProbeInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), stickerProbeTimeout)
 	defer cancel()
-	out, err := saExec(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_format", "-show_streams", path).Output()
+	out, err := saExec(ctx, "ffprobe", "-v", "error", "-probesize", "1M", "-analyzeduration", "1M",
+		"-print_format", "json", "-show_format", "-show_streams", path).Output()
 	if err != nil {
 		return saProbeInfo{}
 	}
@@ -446,7 +479,10 @@ func saProbeDefault(path string) saProbeInfo {
 }
 
 func saRunFFmpeg(args ...string) error {
-	out, err := saExec(context.Background(), "ffmpeg", args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), stickerFFmpegTimeout)
+	defer cancel()
+	full := append(stickerFFmpegBase(), args...)
+	out, err := saExec(ctx, "ffmpeg", full...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ffmpeg: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
@@ -457,29 +493,13 @@ func saFormatFloat(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-// saVisualFilter construye la cadena de filtros FFmpeg. Porta
-// stickersFilterChain: escala, recorte, estirado y máscaras esférica/borde.
+// saVisualFilter construye el filtro de escala/recorte. Las máscaras se
+// aplican aparte con alphamerge (saVisualMask).
 func saVisualFilter(a saArgs) string {
-	rgb := "r='p(X,Y)':g='p(X,Y)':b='p(X,Y)'"
-	shape := ""
-	switch a.Shape {
-	case "spherical":
-		shape = ",geq=" + rgb + ":a='p(X,Y)*lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(min(W,H)/2)*(min(W,H)/2))'"
-	case "border":
-		r := "(min(W,H)*0.1)"
-		dx := "max(0,abs(X-W/2)-(W/2-" + r + "))"
-		dy := "max(0,abs(Y-H/2)-(H/2-" + r + "))"
-		shape = ",geq=" + rgb + ":a='p(X,Y)*lte(" + dx + "*" + dx + "+" + dy + "*" + dy + "," + r + "*" + r + ")'"
-	}
-
-	if a.Stretch {
-		return "scale=512:512,format=rgba" + shape
-	}
-	if a.Crop {
-		return "scale='max(512,iw*512/ih)':'max(512,ih*512/iw)',format=rgba,crop=512:512" + shape
-	}
-	return "scale=512:512:force_original_aspect_ratio=decrease,format=rgba" + shape + ",pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+	return stickerVisualFilter(a.Crop, a.Shape, a.Stretch)
 }
+
+func saVisualMask(a saArgs) string { return stickerMaskKind(a.Shape) }
 
 // saNeedsVisualTransform indica si los flags exigen recodificar aunque el
 // sticker de entrada ya mida 512x512.
@@ -491,53 +511,26 @@ func saNeedsVisualTransform(a saArgs) bool {
 
 // saEncodeStaticWebP maximiza la calidad que quepa en el presupuesto.
 func saEncodeStaticWebP(inputPath, outputPath string, budget int, filter string) ([]byte, error) {
-	lo, hi := saQualityRange(false)
-	var best []byte
-
-	for i := 0; i < 7; i++ {
-		q := (lo + hi) / 2
-		args := []string{
-			"-y", "-err_detect", "ignore_err", "-i", inputPath,
-			"-vcodec", "libwebp", "-lossless", "0", "-q:v", strconv.Itoa(q),
-			"-compression_level", "6", "-an", "-vf", filter, outputPath,
-		}
-		if err := saRunFFmpeg(args...); err != nil {
-			return nil, err
-		}
-		current, err := os.ReadFile(outputPath)
-		if err != nil {
-			return nil, err
-		}
-		if len(current) <= budget && (best == nil || len(current) > len(best)) {
-			best = current
-			lo = q + 1
-		} else {
-			hi = q - 1
-		}
-		if hi < lo {
-			break
-		}
-	}
-	if best == nil {
-		return nil, fmt.Errorf("no se pudo ajustar el sticker estático al tamaño permitido")
-	}
-	return best, nil
-}
-
-// saEncodeAnimatedWebP extrae frames a fps adaptativo y los recodifica.
-// Nunca devuelve un WebP que supere el presupuesto: ajusta calidad y, si hace
-// falta, reduce los frames en pasos fijos hasta que quepa.
-func saEncodeAnimatedWebP(inputPath, outputPath string, start, duration float64, budget int, a saArgs) ([]byte, error) {
-	workDir, err := saMkdirTemp("", "sa_anim_")
+	workDir, err := stickerNewWorkDir()
 	if err != nil {
 		return nil, err
 	}
-	defer saRemoveAll(workDir)
+	defer stickerRemoveWorkDir(workDir)
+	return stickerEncodeStaticFile(inputPath, outputPath, filter, "", budget, workDir)
+}
 
-	framesDir := filepath.Join(workDir, "frames")
-	if err := os.MkdirAll(framesDir, 0o755); err != nil {
+// saEncodeAnimatedWebP extrae frames a fps adaptativo y los recodifica.
+// Nunca devuelve un WebP que supere el presupuesto.
+func saEncodeAnimatedWebP(inputPath, outputPath string, start, duration float64, budget int, a saArgs) ([]byte, error) {
+	workDir, err := stickerNewWorkDir()
+	if err != nil {
 		return nil, err
 	}
+	defer stickerRemoveWorkDir(workDir)
+	return saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, start, duration, budget, a, workDir)
+}
+
+func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration float64, budget int, a saArgs, workDir string) ([]byte, error) {
 	if duration <= 0 {
 		duration = saMaxVideoSeconds
 	}
@@ -551,90 +544,25 @@ func saEncodeAnimatedWebP(inputPath, outputPath string, start, duration float64,
 	if a.Reverse {
 		finalDuration = duration * 2
 	}
-
 	fps := saCalcFPSMode(a.Mode, finalDuration)
-	filter := saVisualFilter(a)
-	framesPattern := filepath.Join(framesDir, "frame_%04d.png")
-	qMin, qMax := saQualityRange(true)
-	var best []byte
-
-	for intento := 0; intento < 8; intento++ {
-		if err := os.RemoveAll(framesDir); err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(framesDir, 0o755); err != nil {
-			return nil, err
-		}
-
-		args := []string{"-y", "-err_detect", "ignore_err"}
-		if start > 0 {
-			args = append(args, "-ss", saFormatFloat(start))
-		}
-		args = append(args, "-i", inputPath, "-t", saFormatFloat(duration),
-			"-c:v", "png", "-pix_fmt", "rgba",
-			"-vf", fmt.Sprintf("fps=%d,%s", fps, filter), framesPattern)
-		if err := saRunFFmpeg(args...); err != nil {
-			return nil, err
-		}
-
-		framePrefix := "frame_%04d.png"
-		if a.Reverse {
-			if _, err := os.Stat(framesPattern); err != nil {
-				return nil, fmt.Errorf("no se extrajeron frames del vídeo")
-			}
-			if err := stickersReverseFrames(framesDir); err != nil {
-				return nil, err
-			}
-			framePrefix = "loop_%04d.png"
-		}
-		files, _ := filepath.Glob(filepath.Join(framesDir, "frame_*.png"))
-		if len(files) == 0 {
-			return nil, fmt.Errorf("no se extrajeron frames del vídeo")
-		}
-		encodePattern := filepath.Join(framesDir, framePrefix)
-
-		lo, hi := qMin, qMax
-		for i := 0; i < 7; i++ {
-			q := (lo + hi) / 2
-			enc := []string{
-				"-y", "-framerate", strconv.Itoa(fps), "-i", encodePattern,
-				"-c:v", "libwebp", "-lossless", "0", "-q:v", strconv.Itoa(q),
-				"-compression_level", "4", "-loop", "0", "-an", outputPath,
-			}
-			if err := saRunFFmpeg(enc...); err != nil {
-				return nil, err
-			}
-			current, err := os.ReadFile(outputPath)
-			if err != nil {
-				return nil, err
-			}
-			if len(current) <= budget && (best == nil || len(current) > len(best)) {
-				best = current
-				lo = q + 1
-				continue
-			}
-			hi = q - 1
-			if hi < lo {
-				break
-			}
-		}
-		if best != nil {
-			slog.Info("Sticker animado ajustado", "fps", fps, "bytes", len(best), "presupuesto", budget)
-			return best, nil
-		}
-		siguiente := int(math.Floor(float64(fps) * 0.8))
-		if siguiente >= fps {
-			siguiente = fps - 1
-		}
-		if siguiente < 5 {
-			siguiente = 5
-		}
-		fps = siguiente
-		if intento >= 5 && fps == 5 {
-			break
-		}
-	}
-	return nil, fmt.Errorf("no se pudo ajustar el sticker animado al tamaño permitido")
+	lo, hi := saQualityRange(true)
+	return stickerEncodeAnimatedFile(stickerAnimatedOptions{
+		InputPath:  inputPath,
+		OutputPath: outputPath,
+		FramesDir:  filepath.Join(workDir, "frames"),
+		WorkDir:    workDir,
+		Filter:     saVisualFilter(a),
+		MaskKind:   saVisualMask(a),
+		FPS:        fps,
+		Start:      start,
+		Duration:   duration,
+		Reverse:    a.Reverse,
+		Budget:     budget,
+		StartQ:     75,
+		MinQ:       lo,
+		MaxQ:       hi,
+		LowRatio:   0.85,
+	})
 }
 
 // saWebPDims lee las dimensiones de un WebP sin depender de ffprobe.
@@ -744,8 +672,8 @@ func saCombinedBudgetEnabled() bool {
 	return strings.ToLower(wagoGetenv("SA_COMBINED_BUDGET", "false")) == "true"
 }
 
-// saExifReserve reserva espacio suficiente para el chunk EXIF que webpmux
-// añade: el blob más 64 B de cabecera/alineación, con un mínimo de 256 B.
+// saExifReserve reserva espacio suficiente para el chunk EXIF que se inyecta
+// en Go puro: el blob más 64 B de cabecera/alineación, con un mínimo de 256 B.
 func saExifReserve() int {
 	reserve := len(saExifBlob(saPackName(), saPackPublisher())) + 64
 	if reserve < saMinExifReserve {
@@ -774,29 +702,7 @@ func saWebPBudget(plan saPlan, audioBytes int) (budget, finalLimit int, err erro
 }
 
 func saApplyExif(webp []byte) []byte {
-	if _, err := saLookPath("webpmux"); err != nil {
-		return webp
-	}
-	dir, err := saMkdirTemp("", "sa_exif_")
-	if err != nil {
-		return webp
-	}
-	defer saRemoveAll(dir)
-
-	inPath := filepath.Join(dir, "in.webp")
-	exifPath := filepath.Join(dir, "meta.exif")
-	outPath := filepath.Join(dir, "out.webp")
-	if err := os.WriteFile(inPath, webp, 0o600); err != nil {
-		return webp
-	}
-	if err := os.WriteFile(exifPath, saExifBlob(saPackName(), saPackPublisher()), 0o600); err != nil {
-		return webp
-	}
-	cmd := saExec(context.Background(), "webpmux", "-set", "exif", exifPath, inPath, "-o", outPath)
-	if err := cmd.Run(); err != nil {
-		return webp
-	}
-	out, err := os.ReadFile(outPath)
+	out, err := stickerInjectEXIF(webp, saExifBlob(saPackName(), saPackPublisher()))
 	if err != nil || len(out) == 0 {
 		return webp
 	}
@@ -943,6 +849,8 @@ func saInspect(ctx *core.Context, cur, quoted *waE2E.Message) error {
 }
 
 func saInit(client *whatsmeow.Client, _ *store.Store) error {
+	stickerSweepStart()
+	saCleanupStart()
 	if client == nil {
 		return nil
 	}
@@ -1180,6 +1088,8 @@ func (a *saAddon) Handle(ctx *core.Context) error {
 	}
 
 	// 3. Si no hay audio explícito, usar el del vídeo (visual actual o citado).
+	// La extracción se hace después, reutilizando el archivo escrito una vez.
+	audioFromVideo := false
 	if audioData == nil {
 		videoMedia := saMedia{Kind: saKindNone}
 		if curMedia.Kind == saKindVideo {
@@ -1187,52 +1097,42 @@ func (a *saAddon) Handle(ctx *core.Context) error {
 		} else if quoMedia.Kind == saKindVideo {
 			videoMedia = quoMedia
 		}
-		if videoMedia.Kind == saKindVideo {
-			var videoBytes []byte
-			if visual != nil && visual.IsVideo {
-				videoBytes = visual.Data
-			} else {
-				data, err := saDownloadFn(ctx, videoMedia.Download)
-				if err != nil {
-					return saFail(ctx, fmt.Errorf("no pude descargar el vídeo: %w", err))
-				}
-				videoBytes = data
+		if visual != nil && visual.IsVideo {
+			audioFromVideo = true
+		} else if videoMedia.Kind == saKindVideo {
+			data, err := saDownloadFn(ctx, videoMedia.Download)
+			if err != nil {
+				return saFail(ctx, fmt.Errorf("no pude descargar el vídeo: %w", err))
 			}
 			if visual == nil {
-				visual = &saVisual{Data: videoBytes, Mimetype: "video/mp4", Animated: true, IsVideo: true}
+				visual = &saVisual{Data: data, Mimetype: "video/mp4", Animated: true, IsVideo: true}
 			}
-			videoAudioMax := saMaxVideoSeconds
-			if args.Duration > 0 && args.Duration < videoAudioMax {
-				videoAudioMax = args.Duration
-			}
-			ogg, dur, err := saAudioFromVideo(videoBytes, args.Start, videoAudioMax)
-			if err == nil && len(ogg) > 0 {
-				audioData = ogg
-				audioSeconds = dur
-			}
+			audioFromVideo = true
 		}
 	}
 
 	// 4. Resolver con la sesión temporal de 2 pasos.
-	if visual == nil && audioData == nil {
+	hasAudio := len(audioData) > 0 || audioFromVideo
+	if visual == nil && !hasAudio {
 		if session.Visual == nil && len(session.Audio) == 0 {
 			return ctx.Reply(saUsageText())
 		}
 		return ctx.Reply("⚠️ Tienes una sesión .sa pendiente: envía el archivo que falta (o espera 2 min y caducará).")
 	}
 
-	if visual != nil && audioData == nil {
+	if visual != nil && !hasAudio {
 		if len(session.Audio) > 0 {
 			audioData = session.Audio
 			audioSeconds = session.AudioSeconds
 			audioPTT = session.AudioPTT
+			hasAudio = true
 		} else {
 			saStoreVisual(chat, user, visual)
 			return ctx.Reply("🖼️ Base visual guardada. Ahora envíame o cita el *audio* con `.sa` (tienes 2 minutos).")
 		}
 	}
 
-	if visual == nil && audioData != nil {
+	if visual == nil && hasAudio {
 		if args.Auto || args.Wave {
 			visual = &saVisual{Data: saWaveImage(audioData), Mimetype: "image/png"}
 		} else if session.Visual != nil {
@@ -1258,17 +1158,9 @@ func (a *saAddon) Handle(ctx *core.Context) error {
 		return err
 	}
 
-	// El audio se codifica primero: su tamaño real determina el presupuesto.
-	ogg, seconds, err := saPrepareAudio(ctx, audioData, audioSeconds, audioMax, args.Start)
-	if err != nil {
-		return saFail(ctx, err)
-	}
-
-	budget, finalLimit, err := saWebPBudget(plan, len(ogg))
-	if err != nil {
-		return saFail(ctx, err)
-	}
-	webp, err := saBuildWebP(visual, plan, args, args.Start, visualDuration, budget, finalLimit)
+	// El audio se codifica primero en el mismo workDir del vídeo.
+	webp, ogg, seconds, err := saBuildFromVisual(visual, audioData, audioSeconds, audioPTT, audioFromVideo,
+		plan, args, args.Start, visualDuration, audioMax)
 	if err != nil {
 		return saFail(ctx, err)
 	}
@@ -1344,12 +1236,17 @@ func saBuildWebP(v *saVisual, plan saPlan, args saArgs, start, duration float64,
 	if len(v.Data) > 100*1024*1024 {
 		return nil, fmt.Errorf("el medio visual supera los 100 MB")
 	}
-	workDir, err := saMkdirTemp("", "sa_webp_")
+	workDir, err := stickerNewWorkDir()
 	if err != nil {
 		return nil, err
 	}
-	defer saRemoveAll(workDir)
+	defer stickerRemoveWorkDir(workDir)
+	ext := saMimeExt(v.Mimetype)
+	inputPath := saWriteTempFile(workDir, "in_visual."+ext, v.Data)
+	return saBuildWebPCore(v, inputPath, plan, args, start, duration, budget, finalLimit, workDir)
+}
 
+func saBuildWebPCore(v *saVisual, inputPath string, plan saPlan, args saArgs, start, duration float64, budget, finalLimit int, workDir string) ([]byte, error) {
 	// Solo se reutiliza el WebP original si no hay transformaciones pedidas.
 	if v.IsSticker && !saNeedsVisualTransform(args) && !args.Reverse {
 		if w, h, ok := saWebPDims(v.Data); ok && w == saSize && h == saSize && len(v.Data) <= budget {
@@ -1362,21 +1259,18 @@ func saBuildWebP(v *saVisual, plan saPlan, args saArgs, start, duration float64,
 		}
 	}
 
-	ext := saMimeExt(v.Mimetype)
-	inputPath := saWriteTempFile(workDir, "in_visual."+ext, v.Data)
 	outputPath := filepath.Join(workDir, "out_visual.webp")
-
-	filter := saVisualFilter(args)
 	var webp []byte
+	var err error
 	if plan.Animated {
 		encStart, encDur := start, duration
 		if v.IsSticker {
 			// Un sticker animado ya trae su propio bucle: no se recorta.
 			encStart, encDur = 0, saMaxVideoSeconds
 		}
-		webp, err = saEncodeAnimatedWebP(inputPath, outputPath, encStart, encDur, budget, args)
+		webp, err = saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, encStart, encDur, budget, args, workDir)
 	} else {
-		webp, err = saEncodeStaticWebP(inputPath, outputPath, budget, filter)
+		webp, err = stickerEncodeStaticFile(inputPath, outputPath, saVisualFilter(args), saVisualMask(args), budget, workDir)
 	}
 	if err != nil {
 		return nil, err
@@ -1402,6 +1296,79 @@ func saWriteTempFile(dir, name string, data []byte) string {
 	return path
 }
 
+// saBuildFromVisual ejecuta el pipeline completo con un solo workDir y una
+// sola escritura del medio visual.
+func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT bool, audioFromVideo bool, plan saPlan, args saArgs, start, duration, audioMax float64) ([]byte, []byte, uint32, error) {
+	workDir, err := stickerNewWorkDir()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer stickerRemoveWorkDir(workDir)
+
+	inputPath := ""
+	if v != nil {
+		ext := saMimeExt(v.Mimetype)
+		inputPath = filepath.Join(workDir, "in_visual."+ext)
+		if err := os.WriteFile(inputPath, v.Data, 0o600); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+
+	var ogg []byte
+	var seconds uint32
+	switch {
+	case len(audio) > 0:
+		ogg, seconds, err = saPrepareAudioInDir(workDir, audio, audioSeconds, audioMax, start)
+	case audioFromVideo:
+		if v == nil || !v.IsVideo || inputPath == "" {
+			return nil, nil, 0, fmt.Errorf("falta el vídeo de origen del audio")
+		}
+		ogg, _, seconds, err = saAudioFromVideoPath(inputPath, start, audioMax, workDir)
+	default:
+		return nil, nil, 0, fmt.Errorf("falta el audio")
+	}
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	budget, finalLimit, err := saWebPBudget(plan, len(ogg))
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	webp, err := saBuildWebPCore(v, inputPath, plan, args, start, duration, budget, finalLimit, workDir)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return webp, ogg, seconds, nil
+}
+
+// saAudioFromVideoPath extrae el OGG reutilizando el archivo ya escrito.
+func saAudioFromVideoPath(inputPath string, start, maxSeconds float64, workDir string) ([]byte, float64, uint32, error) {
+	info := saProbeFn(inputPath)
+	if !info.HasAudio {
+		return nil, 0, 0, fmt.Errorf("el vídeo no tiene pista de audio")
+	}
+	available := info.Duration - start
+	if available <= 0 {
+		start = 0
+		available = info.Duration
+	}
+	dur := saClampDuration(available, maxSeconds)
+	outputPath := filepath.Join(workDir, "out_audio.ogg")
+	if err := saExtractOGG(inputPath, outputPath, start, dur); err != nil {
+		return nil, 0, 0, err
+	}
+	ogg, err := os.ReadFile(outputPath)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	seconds := uint32(math.Ceil(dur))
+	if seconds == 0 {
+		seconds = 1
+	}
+	return ogg, dur, seconds, nil
+}
+
 // saPrepareAudio normaliza a OGG/Opus mono y aplica el tope de duración.
 func saPrepareAudio(ctx *core.Context, data []byte, sourceSeconds, maxSeconds, start float64) ([]byte, uint32, error) {
 	if len(data) == 0 {
@@ -1415,7 +1382,16 @@ func saPrepareAudio(ctx *core.Context, data []byte, sourceSeconds, maxSeconds, s
 		return nil, 0, err
 	}
 	defer saRemoveAll(workDir)
+	return saPrepareAudioInDir(workDir, data, sourceSeconds, maxSeconds, start)
+}
 
+func saPrepareAudioInDir(workDir string, data []byte, sourceSeconds, maxSeconds, start float64) ([]byte, uint32, error) {
+	if len(data) == 0 {
+		return nil, 0, fmt.Errorf("audio vacío")
+	}
+	if len(data) > 30*1024*1024 {
+		return nil, 0, fmt.Errorf("el audio supera los 30 MB")
+	}
 	inputPath := saWriteTempFile(workDir, "in_audio."+saMimeExt(saSniffAudioMime(data)), data)
 	if sourceSeconds <= 0 {
 		info := saProbeFn(inputPath)
