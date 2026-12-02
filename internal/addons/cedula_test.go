@@ -25,7 +25,10 @@ func TestCedulaPreparar(t *testing.T) {
 		{"V-12.345.678", "V", "12345678", true},
 		{"E-12.345.678", "E", "12345678", true},
 		{"v 123", "V", "123", true},
-		{"12", "V", "12", false},
+		{"12", "V", "12", true},
+		{"67", "V", "67", true},
+		{"1010101", "V", "1010101", true},
+		{"676767", "V", "676767", true},
 		{"abc", "V", "abc", false},
 		{"1234567890123", "V", "1234567890123", false},
 	}
@@ -135,7 +138,7 @@ func TestCedulaConsultaOK(t *testing.T) {
 			t.Errorf("query inesperada: %s", r.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"error":false,"data":{"cedula":"12345678","primer_nombre":"Ana","segundo_nombre":"María","primer_apellido":"Pérez","segundo_apellido":"Gómez","rif":"V12345678","fecha_nac":"1990-01-01","cne":{"estado":"Distrito Capital","municipio":"Libertador","parroquia":"Catedral","centro_electoral":"Escuela"}}}`))
+		_, _ = w.Write([]byte(`{"error":false,"error_str":false,"data":{"cedula":"12345678","primer_nombre":"Ana","segundo_nombre":"María","primer_apellido":"Pérez","segundo_apellido":"Gómez","rif":"V12345678","fecha_nac":"1990-01-01","cne":{"estado":"Distrito Capital","municipio":"Libertador","parroquia":"Catedral","centro_electoral":"Escuela"}}}`))
 	}))
 	defer srv.Close()
 
@@ -157,6 +160,32 @@ func TestCedulaConsultaOK(t *testing.T) {
 	for _, want := range []string{"Datos de Cédula", "V-12345678", "Ana María", "Pérez Gómez", "Distrito Capital"} {
 		if !strings.Contains(c.texts[0], want) {
 			t.Fatalf("texto sin %q:\n%s", want, c.texts[0])
+		}
+	}
+}
+
+func TestCedulaNumerosCortosYNormales(t *testing.T) {
+	t.Setenv("CEDULA_APP_ID", "app")
+	t.Setenv("CEDULA_TOKEN", "token")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ced := r.URL.Query().Get("cedula")
+		_, _ = w.Write([]byte(`{"error":false,"error_str":false,"data":{"cedula":"` + ced + `","primer_nombre":"Ana"}}`))
+	}))
+	defer srv.Close()
+
+	prevURL, prevHTTP := cedulaURL, cedulaHTTP
+	cedulaURL = srv.URL
+	cedulaHTTP = srv.Client()
+	t.Cleanup(func() { cedulaURL, cedulaHTTP = prevURL, prevHTTP })
+
+	for _, num := range []string{"67", "1010101", "676767"} {
+		c := &capture{}
+		if err := (Cedula{}).Handle(c.newCtx("ci", num)); err != nil {
+			t.Fatalf("Handle(%s): %v", num, err)
+		}
+		if len(c.texts) != 1 || !strings.Contains(c.texts[0], "V-"+num) {
+			t.Fatalf("Handle(%s) textos=%#v", num, c.texts)
 		}
 	}
 }

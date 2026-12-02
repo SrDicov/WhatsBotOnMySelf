@@ -48,7 +48,7 @@ func cedulaPreparar(raw string) (nacionalidad, limpio string, ok bool) {
 		nacionalidad = "V"
 	}
 
-	if !regexp.MustCompile(`^\d+$`).MatchString(limpio) || len(limpio) < 3 || len(limpio) > 12 {
+	if !regexp.MustCompile(`^\d+$`).MatchString(limpio) || len(limpio) < 1 || len(limpio) > 12 {
 		return nacionalidad, limpio, false
 	}
 	return nacionalidad, limpio, true
@@ -91,7 +91,7 @@ type cedulaDatos struct {
 
 type cedulaRespuesta struct {
 	Error    json.RawMessage `json:"error"`
-	ErrorStr string          `json:"error_str"`
+	ErrorStr json.RawMessage `json:"error_str"`
 	Data     json.RawMessage `json:"data"`
 }
 
@@ -112,6 +112,17 @@ func cedulaEsCierto(raw json.RawMessage) bool {
 	default:
 		return x != nil
 	}
+}
+
+func cedulaErrorTexto(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	return ""
 }
 
 func cedulaBodyPreview(body []byte) string {
@@ -139,7 +150,7 @@ func (Cedula) Handle(ctx *core.Context) error {
 
 	nacionalidad, limpio, ok := cedulaPreparar(raw)
 	if !ok {
-		return ctx.Reply("⚠️ Número de cédula inválido. Solo se permiten dígitos (3-12 caracteres).")
+		return ctx.Reply("⚠️ Número de cédula inválido. Solo se permiten dígitos (1-12 caracteres).")
 	}
 
 	if err := ctx.React("🔍"); err != nil {
@@ -188,10 +199,11 @@ func (Cedula) Handle(ctx *core.Context) error {
 			slog.Warn("⚠️ [cedula] data no es un objeto", "data", cedulaBodyPreview(parsed.Data), "error", err)
 		}
 	}
-	if datos == nil || cedulaEsCierto(parsed.Error) || parsed.ErrorStr != "" {
-		slog.Warn("⚠️ [cedula] consulta fallida", "status", resp.StatusCode, "error_str", parsed.ErrorStr, "error", cedulaBodyPreview(parsed.Error), "data", cedulaBodyPreview(parsed.Data))
+	errTexto := cedulaErrorTexto(parsed.ErrorStr)
+	if datos == nil || cedulaEsCierto(parsed.Error) || errTexto != "" {
+		slog.Warn("⚠️ [cedula] consulta fallida", "status", resp.StatusCode, "error_str", errTexto, "error", cedulaBodyPreview(parsed.Error), "data", cedulaBodyPreview(parsed.Data))
 		_ = ctx.React("❌")
-		return ctx.Reply("❌ *Consulta fallida*\n\n" + cedulaError(parsed.ErrorStr))
+		return ctx.Reply("❌ *Consulta fallida*\n\n" + cedulaError(errTexto))
 	}
 	d := datos
 	nombre := strings.TrimSpace(strings.Join([]string{d.PrimerNombre, d.SegundoNombre}, " "))
