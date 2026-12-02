@@ -92,19 +92,43 @@ func TestStickersCalcTargetFps(t *testing.T) {
 		{"default", 3, 30, 16},
 		{"default", 5, 30, 12},
 		{"default", 10, 30, 8},
+		{"default", 1, 10, 10},
 		{"fluid", 1, 30, 30},
-		{"fluid", 3, 30, 20},
-		{"fluid", 5, 30, 15},
-		{"fluid", 10, 30, 10},
-		{"high", 1, 25, 25},
-		{"high", 2, 60, 24},
-		{"high", 5, 60, 20},
-		{"high", 10, 60, 18},
+		{"fluid", 3, 30, 24},
+		{"fluid", 5, 30, 18},
+		{"fluid", 10, 30, 12},
+		{"high", 1, 25, 15},
+		{"high", 2, 60, 10},
+		{"high", 5, 60, 8},
+		{"high", 10, 60, 6},
 	}
 	for _, caso := range casos {
 		if got := stickersCalcTargetFps(caso.mode, caso.duration, caso.source); got != caso.want {
 			t.Fatalf("fps(%q, %v, %v)=%d, esperaba %d", caso.mode, caso.duration, caso.source, got, caso.want)
 		}
+	}
+}
+
+func TestStickerCalcModeOrdenPerfiles(t *testing.T) {
+	for _, dur := range []float64{1, 3, 5, 9} {
+		def := stickerCalcMode("default", dur, 0)
+		fluid := stickerCalcMode("fluid", dur, 0)
+		high := stickerCalcMode("high", dur, 0)
+		if !(high.FPS < def.FPS && def.FPS < fluid.FPS) {
+			t.Fatalf("fps no ordenados a %.1fs: high=%d default=%d fluid=%d", dur, high.FPS, def.FPS, fluid.FPS)
+		}
+		if !(high.MinQ > def.MinQ && def.MinQ > fluid.MinQ) {
+			t.Fatalf("MinQ no ordenados a %.1fs: high=%d default=%d fluid=%d", dur, high.MinQ, def.MinQ, fluid.MinQ)
+		}
+		if !(high.StartQ > def.StartQ && def.StartQ > fluid.StartQ) {
+			t.Fatalf("StartQ no ordenados a %.1fs: high=%d default=%d fluid=%d", dur, high.StartQ, def.StartQ, fluid.StartQ)
+		}
+	}
+	if p := stickerCalcMode("default", 1, 10); p.FPS != 10 {
+		t.Fatalf("el fps debía acotarse a la fuente: %d", p.FPS)
+	}
+	if p := stickerCalcMode("high", 1, 0); p.MaxQ != 100 || p.StartQ != 90 || p.MinQ != 45 {
+		t.Fatalf("perfil high inesperado: %+v", p)
 	}
 }
 

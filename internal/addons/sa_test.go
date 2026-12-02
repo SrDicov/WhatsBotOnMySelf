@@ -124,7 +124,7 @@ func TestSaCalcFPSAdaptativo(t *testing.T) {
 		}
 		anterior = actual
 	}
-	if saCalcFPS(0.5) != 20 || saCalcFPS(9) != 8 {
+	if saCalcFPS(0.5) != 24 || saCalcFPS(9) != 8 {
 		t.Fatalf("extremos inesperados: %d/%d", saCalcFPS(0.5), saCalcFPS(9))
 	}
 }
@@ -487,7 +487,7 @@ func TestSaBuildFromVisualNoDobleAudio(t *testing.T) {
 	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc=size=160x120:rate=12",
 		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-		"-t", "1", "-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", videoPath)
+		"-t", "2.5", "-c:v", "mpeg4", "-q:v", "5", "-c:a", "aac", videoPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("no se pudo generar el vídeo: %v (%s)", err, out)
 	}
@@ -497,8 +497,10 @@ func TestSaBuildFromVisualNoDobleAudio(t *testing.T) {
 	}
 
 	prevProbe, prevExec := saProbeFn, saExec
+	var probes int64
 	saProbeFn = func(string) saProbeInfo {
-		return saProbeInfo{Duration: 1, FPS: 12, Width: 160, Height: 120, HasVideo: true, HasAudio: true}
+		atomic.AddInt64(&probes, 1)
+		return saProbeInfo{Duration: 2.5, FPS: 30, Width: 160, Height: 120, HasVideo: true, HasAudio: true}
 	}
 	var libopus int64
 	saExec = func(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -515,9 +517,9 @@ func TestSaBuildFromVisualNoDobleAudio(t *testing.T) {
 	t.Cleanup(func() { saProbeFn, saExec = prevProbe, prevExec })
 
 	plan := saPlanFor(true)
-	_, ogg, _, err := saBuildFromVisual(
+	webp, ogg, _, err := saBuildFromVisual(
 		&saVisual{Data: video, Mimetype: "video/mp4", Animated: true, IsVideo: true},
-		nil, 0, false, true, plan, saArgs{Shape: "none", Mode: "default"}, 0, 1, 1)
+		nil, 0, false, true, plan, saArgs{Shape: "none", Mode: "default"}, 0, saMaxVideoSeconds, 1)
 	if err != nil {
 		t.Fatalf("saBuildFromVisual: %v", err)
 	}
@@ -526,6 +528,15 @@ func TestSaBuildFromVisualNoDobleAudio(t *testing.T) {
 	}
 	if got := atomic.LoadInt64(&libopus); got != 1 {
 		t.Fatalf("libopus ejecutado %d veces, esperaba 1", got)
+	}
+	if got := atomic.LoadInt64(&probes); got != 1 {
+		t.Fatalf("ffprobe llamado %d veces, esperaba 1", got)
+	}
+	if got := stickerCalcMode("default", 2.5, 30).FPS; got != 16 {
+		t.Fatalf("2.5 s debía usar el tramo <4.0 s (16 fps), dio %d", got)
+	}
+	if frames := bytes.Count(webp, []byte("ANMF")); frames < 30 {
+		t.Fatalf("un clip de 2.5 s a 16 fps debía dar >=30 frames, dio %d", frames)
 	}
 }
 
@@ -775,19 +786,48 @@ func TestSaCalcFPSMode(t *testing.T) {
 	for _, caso := range []struct {
 		dur  float64
 		want int
-	}{{1, 25}, {4, 20}, {9, 10}} {
+	}{{1, 30}, {4, 18}, {9, 12}} {
 		if got := saCalcFPSMode("fluid", caso.dur); got != caso.want {
 			t.Fatalf("modo fluid(%.1f)=%d, esperaba %d", caso.dur, got, caso.want)
 		}
 	}
-	if got := saCalcFPSMode("high", 0.5); got != 30 {
-		t.Fatalf("modo high corto=%d, esperaba 30", got)
+	if got := saCalcFPSMode("high", 0.5); got != 15 {
+		t.Fatalf("modo high corto=%d, esperaba 15", got)
 	}
-	if got := saCalcFPSMode("high", 9); got != 18 {
-		t.Fatalf("modo high largo=%d, esperaba 18", got)
+	if got := saCalcFPSMode("high", 9); got != 6 {
+		t.Fatalf("modo high largo=%d, esperaba 6", got)
 	}
 	if saCalcFPS(1) <= saCalcFPS(9) {
 		t.Fatal("la curva debe reducir fps al alargar el video")
+	}
+}
+
+func TestSaDuracionRealEvitaFpsLentos(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no disponible")
+	}
+	dir := t.TempDir()
+	video := filepath.Join(dir, "in.mp4")
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-t", "2",
+		"-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", video)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	workDir, err := stickerNewWorkDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stickerRemoveWorkDir(workDir)
+	budget := saAnimatedLimit - saExifReserve()
+	info := saProbeInfo{Duration: 2, FPS: 30, HasVideo: true}
+	webp, err := saEncodeAnimatedWebPInWorkDir(video, filepath.Join(workDir, "out.webp"),
+		0, saMaxVideoSeconds, info, budget, saArgs{Shape: "none", Mode: "default"}, workDir)
+	if err != nil {
+		t.Fatalf("saEncodeAnimatedWebPInWorkDir: %v", err)
+	}
+	if frames := bytes.Count(webp, []byte("ANMF")); frames < 30 {
+		t.Fatalf("un clip de 2 s a 24 fps debía dar >=30 frames, dio %d", frames)
 	}
 }
 

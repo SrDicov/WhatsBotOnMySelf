@@ -280,6 +280,75 @@ func stickerMaskGraph(base string, fps int, maskBeforePad bool) string {
 	return fmt.Sprintf("[0:v]%s[v];%s;[v][m]alphamerge[out]", base, mask)
 }
 
+// ─── Perfiles de modo (fps + calidad) ──────────────────────────────────────
+
+// stickerModeProfile agrupa la curva de fps y el rango de calidad de cada
+// modo. Es la única fuente de verdad para `.st` y `.sa`.
+type stickerModeProfile struct {
+	FPS      int
+	StartQ   int
+	MinQ     int
+	MaxQ     int
+	LowRatio float64
+}
+
+// stickerCalcMode devuelve el perfil del modo para una duración final. Orden
+// de fps: high < default < fluid (y a la inversa en nitidez por cuadro).
+func stickerCalcMode(mode string, duration, sourceFps float64) stickerModeProfile {
+	var fps, startQ, minQ int
+	switch mode {
+	case "fluid":
+		startQ, minQ = 65, 15
+		switch {
+		case duration < 2.0:
+			fps = 30
+		case duration < 4.0:
+			fps = 24
+		case duration < 6.0:
+			fps = 18
+		default:
+			fps = 12
+		}
+	case "high":
+		startQ, minQ = 90, 45
+		switch {
+		case duration < 2.0:
+			fps = 15
+		case duration < 4.0:
+			fps = 10
+		case duration < 6.0:
+			fps = 8
+		default:
+			fps = 6
+		}
+	default:
+		startQ, minQ = 75, 20
+		switch {
+		case duration < 2.0:
+			fps = 24
+		case duration < 4.0:
+			fps = 16
+		case duration < 6.0:
+			fps = 12
+		default:
+			fps = 8
+		}
+	}
+	if sourceFps > 0 {
+		cap := int(math.Round(sourceFps))
+		if cap < 5 && sourceFps >= 5 {
+			cap = 5
+		}
+		if cap < 1 {
+			cap = 1
+		}
+		if fps > cap {
+			fps = cap
+		}
+	}
+	return stickerModeProfile{FPS: fps, StartQ: startQ, MinQ: minQ, MaxQ: 100, LowRatio: 0.85}
+}
+
 // ─── Búsqueda de calidad acotada ───────────────────────────────────────────
 
 type stickerQualitySearch struct {
@@ -517,8 +586,23 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 		}
 	}
 
+	floor := 5
+	if opts.MinQ > 20 {
+		floor = 4
+	}
+	if opts.FPS < floor {
+		floor = opts.FPS
+	}
+	if floor < 1 {
+		floor = 1
+	}
+	minQ := opts.MinQ
+	if minQ <= 0 {
+		minQ = 10
+	}
+
 	fps := opts.FPS
-	for attempt := 0; attempt < 8; attempt++ {
+	for attempt := 0; attempt < 12; attempt++ {
 		var encode func(q int) error
 		if opts.Reverse {
 			framesPattern, err := stickerExtractFrames(opts.InputPath, opts.FramesDir, opts.Filter, maskPath, opts.MaskBeforePad, fps, opts.Start, opts.Duration)
@@ -542,7 +626,7 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 			OutputPath: opts.OutputPath,
 			Budget:     opts.Budget,
 			Start:      opts.StartQ,
-			Min:        opts.MinQ,
+			Min:        minQ,
 			Max:        opts.MaxQ,
 			LowRatio:   opts.LowRatio,
 			Encode:     encode,
@@ -555,10 +639,16 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 		if next >= fps {
 			next = fps - 1
 		}
-		if next < 5 {
-			next = 5
+		if next < floor {
+			next = floor
 		}
 		if next == fps {
+			// Ya estamos en el fps mínimo: último intento bajando MinQ a 20.
+			if minQ > 20 {
+				minQ = 20
+				slog.Info("Sticker animado: reintentando con MinQ 20 en el fps mínimo", "fps", fps)
+				continue
+			}
 			break
 		}
 		fps = next

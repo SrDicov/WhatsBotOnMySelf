@@ -427,31 +427,7 @@ func stickersFilterChain(isCrop bool, shapeMode string, isStretch bool) string {
 }
 
 func stickersCalcTargetFps(mode string, duration, sourceFps float64) int {
-	if mode == "high" {
-		switch {
-		case duration < 1.5:
-			return int(math.Min(30, sourceFps))
-		case duration < 3.0:
-			return 24
-		case duration < 6.0:
-			return 20
-		default:
-			return 18
-		}
-	}
-	base := 8
-	switch {
-	case duration < 2.0:
-		base = 24
-	case duration < 4.0:
-		base = 16
-	case duration < 6.0:
-		base = 12
-	}
-	if mode == "fluid" {
-		return int(math.Round(float64(base) * 1.25))
-	}
-	return base
+	return stickerCalcMode(mode, duration, sourceFps).FPS
 }
 
 // stickersProbeDefault usa ffprobe con recursos y timeout acotados.
@@ -544,7 +520,7 @@ func stickersProcessAnimated(buffer []byte, mode string, isCrop, isReverse bool,
 	if isReverse {
 		expectedFinalDuration = trimDuration * 2
 	}
-	targetFps := stickersCalcTargetFps(mode, expectedFinalDuration, float64(sourceFps))
+	prof := stickerCalcMode(mode, expectedFinalDuration, float64(sourceFps))
 
 	budget := sizeLimit - saExifReserve()
 	if budget < sizeLimit/4 {
@@ -558,15 +534,15 @@ func stickersProcessAnimated(buffer []byte, mode string, isCrop, isReverse bool,
 		Filter:        stickerVisualFilter(isCrop, shapeMode, isStretch),
 		MaskKind:      stickerMaskKind(shapeMode),
 		MaskBeforePad: stickerMaskBeforePad(shapeMode, isCrop, isStretch),
-		FPS:           targetFps,
+		FPS:           prof.FPS,
 		Start:         0,
 		Duration:      trimDuration,
 		Reverse:       isReverse,
 		Budget:        budget,
-		StartQ:        75,
-		MinQ:          20,
-		MaxQ:          100,
-		LowRatio:      0.85,
+		StartQ:        prof.StartQ,
+		MinQ:          prof.MinQ,
+		MaxQ:          prof.MaxQ,
+		LowRatio:      prof.LowRatio,
 	})
 }
 

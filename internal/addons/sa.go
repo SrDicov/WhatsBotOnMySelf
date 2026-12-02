@@ -366,39 +366,14 @@ func saPlanFor(animated bool) saPlan {
 	return saPlan{Animated: false, SizeLimit: saStaticLimit, MaxAudio: saStaticMaxAudio}
 }
 
-// saCalcFPS replica la curva adaptativa de stickers.go para videos de hasta
-// 10 s: mas fps en clips cortos y menos en largos para no exceder el peso.
+// saCalcFPS delega en el perfil `default` compartido con `.st`.
 func saCalcFPS(duration float64) int {
-	switch {
-	case duration < 3.0:
-		return 20
-	case duration < 6.0:
-		return 16
-	case duration < 8.0:
-		return 12
-	default:
-		return 8
-	}
+	return stickerCalcMode("default", duration, 0).FPS
 }
 
-// saCalcFPSMode aplica el modo `high` de `.st` (mas fps) sobre el esquema
-// adaptativo de `.sa`, siempre acotado al tope de 10 s.
+// saCalcFPSMode delega en el perfil compartido con `.st`.
 func saCalcFPSMode(mode string, duration float64) int {
-	if mode == "high" {
-		switch {
-		case duration < 3.0:
-			return 30
-		case duration < 6.0:
-			return 24
-		default:
-			return 18
-		}
-	}
-	base := saCalcFPS(duration)
-	if mode == "fluid" {
-		return int(math.Round(float64(base) * 1.25))
-	}
-	return base
+	return stickerCalcMode(mode, duration, 0).FPS
 }
 
 func saQualityRange(animated bool) (int, int) {
@@ -533,15 +508,28 @@ func saEncodeAnimatedWebP(inputPath, outputPath string, start, duration float64,
 		return nil, err
 	}
 	defer stickerRemoveWorkDir(workDir)
-	return saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, start, duration, budget, a, workDir)
+	info := saProbeFn(inputPath)
+	return saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, start, duration, info, budget, a, workDir)
 }
 
-func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration float64, budget int, a saArgs, workDir string) ([]byte, error) {
+func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration float64, info saProbeInfo, budget int, a saArgs, workDir string) ([]byte, error) {
 	if duration <= 0 {
 		duration = saMaxVideoSeconds
 	}
+	// Si conocemos la duración real del clip, no calculamos fps con el tope
+	// genérico: un vídeo de 2 s no debe tratarse como uno de 10 s.
+	if info.Duration > 0 {
+		available := info.Duration - start
+		if available <= 0 {
+			start = 0
+			available = info.Duration
+		}
+		if duration > available {
+			duration = available
+		}
+	}
 	// Al invertir el bucle la duración final se duplica: recortamos la fuente
-	// para no superar el tope de 10 s. En modo high se prioriza fluidez.
+	// para no superar el tope de 10 s.
 	if a.Reverse && duration > saMaxVideoSeconds/2 {
 		duration = saMaxVideoSeconds / 2
 	}
@@ -550,8 +538,7 @@ func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration
 	if a.Reverse {
 		finalDuration = duration * 2
 	}
-	fps := saCalcFPSMode(a.Mode, finalDuration)
-	lo, hi := saQualityRange(true)
+	prof := stickerCalcMode(a.Mode, finalDuration, info.FPS)
 	return stickerEncodeAnimatedFile(stickerAnimatedOptions{
 		InputPath:     inputPath,
 		OutputPath:    outputPath,
@@ -560,15 +547,15 @@ func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration
 		Filter:        saVisualFilter(a),
 		MaskKind:      saVisualMask(a),
 		MaskBeforePad: saMaskBeforePad(a),
-		FPS:           fps,
+		FPS:           prof.FPS,
 		Start:         start,
 		Duration:      duration,
 		Reverse:       a.Reverse,
 		Budget:        budget,
-		StartQ:        75,
-		MinQ:          lo,
-		MaxQ:          hi,
-		LowRatio:      0.85,
+		StartQ:        prof.StartQ,
+		MinQ:          prof.MinQ,
+		MaxQ:          prof.MaxQ,
+		LowRatio:      prof.LowRatio,
 	})
 }
 
@@ -1204,7 +1191,7 @@ func saUsageText() string {
 		"• `.sa auto` con un audio → onda generada.\n" +
 		"• `.sa audio` citando un sticker sonoro → extrae el sonido.\n" +
 		"• `.sa 0:03` o `.sa 2 5` → recorte de inicio/duración.\n" +
-		"• Efectos: `crop`/`c`, `e`/`estirar`, `s`/`spherical`, `b`/`border`, `r`/`reverse`, `h`/`high`.\n" +
+		"• Efectos: `crop`/`c`, `e`/`estirar`, `s`/`spherical`, `b`/`border`, `r`/`reverse`, `f`/`fluid` (más fluido), `h`/`high` (más calidad).\n" +
 		"• `.sa inspect` → inspecciona el sticker citado."
 }
 
@@ -1250,10 +1237,14 @@ func saBuildWebP(v *saVisual, plan saPlan, args saArgs, start, duration float64,
 	defer stickerRemoveWorkDir(workDir)
 	ext := saMimeExt(v.Mimetype)
 	inputPath := saWriteTempFile(workDir, "in_visual."+ext, v.Data)
-	return saBuildWebPCore(v, inputPath, plan, args, start, duration, budget, finalLimit, workDir)
+	var info saProbeInfo
+	if v.IsVideo {
+		info = saProbeFn(inputPath)
+	}
+	return saBuildWebPCore(v, inputPath, info, plan, args, start, duration, budget, finalLimit, workDir)
 }
 
-func saBuildWebPCore(v *saVisual, inputPath string, plan saPlan, args saArgs, start, duration float64, budget, finalLimit int, workDir string) ([]byte, error) {
+func saBuildWebPCore(v *saVisual, inputPath string, info saProbeInfo, plan saPlan, args saArgs, start, duration float64, budget, finalLimit int, workDir string) ([]byte, error) {
 	// Solo se reutiliza el WebP original si no hay transformaciones pedidas.
 	if v.IsSticker && !saNeedsVisualTransform(args) && !args.Reverse {
 		if w, h, ok := saWebPDims(v.Data); ok && w == saSize && h == saSize && len(v.Data) <= budget {
@@ -1275,7 +1266,7 @@ func saBuildWebPCore(v *saVisual, inputPath string, plan saPlan, args saArgs, st
 			// Un sticker animado ya trae su propio bucle: no se recorta.
 			encStart, encDur = 0, saMaxVideoSeconds
 		}
-		webp, err = saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, encStart, encDur, budget, args, workDir)
+		webp, err = saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, encStart, encDur, info, budget, args, workDir)
 	} else {
 		webp, err = stickerEncodeStaticFile(inputPath, outputPath, saVisualFilter(args), saVisualMask(args), saMaskBeforePad(args), budget, workDir)
 	}
@@ -1337,6 +1328,14 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 		return nil
 	}
 
+	var probe saProbeInfo
+	if v != nil && !v.IsSticker && (v.IsVideo || v.Animated) {
+		if err := writeVisual(); err != nil {
+			return nil, nil, 0, err
+		}
+		probe = saProbeFn(inputPath)
+	}
+
 	var ogg []byte
 	var seconds uint32
 	switch {
@@ -1349,7 +1348,7 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 		if err := writeVisual(); err != nil {
 			return nil, nil, 0, err
 		}
-		ogg, _, seconds, err = saAudioFromVideoPath(inputPath, start, audioMax, workDir)
+		ogg, _, seconds, err = saAudioFromVideoPath(inputPath, start, audioMax, workDir, probe)
 	default:
 		return nil, nil, 0, fmt.Errorf("falta el audio")
 	}
@@ -1366,16 +1365,19 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 			return nil, nil, 0, err
 		}
 	}
-	webp, err := saBuildWebPCore(v, inputPath, plan, args, start, duration, budget, finalLimit, workDir)
+	webp, err := saBuildWebPCore(v, inputPath, probe, plan, args, start, duration, budget, finalLimit, workDir)
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	return webp, ogg, seconds, nil
 }
 
-// saAudioFromVideoPath extrae el OGG reutilizando el archivo ya escrito.
-func saAudioFromVideoPath(inputPath string, start, maxSeconds float64, workDir string) ([]byte, float64, uint32, error) {
-	info := saProbeFn(inputPath)
+// saAudioFromVideoPath extrae el OGG reutilizando el archivo ya escrito y el
+// saProbeInfo obtenido una sola vez.
+func saAudioFromVideoPath(inputPath string, start, maxSeconds float64, workDir string, info saProbeInfo) ([]byte, float64, uint32, error) {
+	if info.Duration <= 0 && !info.HasAudio {
+		info = saProbeFn(inputPath)
+	}
 	if !info.HasAudio {
 		return nil, 0, 0, fmt.Errorf("el vídeo no tiene pista de audio")
 	}
