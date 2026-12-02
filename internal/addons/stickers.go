@@ -35,12 +35,12 @@ const (
 
 var stickersCmds = map[string]bool{"st": true, "sticker": true, "s": true}
 
-// stickersApplyExif inyecta el pack name / publisher en el WebP del sticker.
-func stickersApplyExif(webp []byte) []byte {
+// stickersApplyExif inyecta el pack name / publisher sin superar el límite real.
+func stickersApplyExif(webp []byte, limit int) []byte {
 	if len(webp) == 0 {
 		return webp
 	}
-	if out := saApplyExif(webp); len(out) > 0 && len(out) <= stickersAnimatedLimit {
+	if out := saApplyExif(webp); len(out) > 0 && len(out) <= limit {
 		return out
 	}
 	return webp
@@ -158,9 +158,6 @@ func (Stickers) Handle(ctx *core.Context) error {
 	}
 
 	parsed := stickersParseArgs(normalizedArgs)
-	if parsed.Shape == "spherical" {
-		parsed.Crop = true
-	}
 
 	if stickersIsViewOnce(ctx.Message.Message) {
 		return ctx.React("🚫")
@@ -202,11 +199,11 @@ func (Stickers) Handle(ctx *core.Context) error {
 		return ctx.React("❌")
 	}
 
-	final = stickersApplyExif(final)
 	limit := stickersStaticLimit
 	if isAnimatedInput {
 		limit = stickersAnimatedLimit
 	}
+	final = stickersApplyExif(final, limit)
 	if len(final) == 0 || len(final) > limit {
 		return ctx.React("❌")
 	}
@@ -262,6 +259,9 @@ func stickersParseArgs(args []string) stickersArgs {
 			out.Mode = "fluid"
 			break
 		}
+	}
+	if out.Shape == "spherical" {
+		out.Crop = true
 	}
 	return out
 }
@@ -406,7 +406,7 @@ func stickersProcessCollection(session *stickersSession, jid string) {
 			_ = ctx.SendText("❌ Error al procesar uno de los archivos.")
 			continue
 		}
-		final = stickersApplyExif(final)
+		final = stickersApplyExif(final, limit)
 		if len(final) == 0 || len(final) > limit {
 			_ = ctx.SendText(fmt.Sprintf("⚠️ Un archivo supera el límite de tamaño (%d KB) y no se pudo procesar.", limit/1000))
 			continue
@@ -504,7 +504,11 @@ func stickersProcessStatic(buffer []byte, isCrop bool, shapeMode, diskDir, uniqu
 	}
 	filter := stickerVisualFilter(isCrop, shapeMode, isStretch)
 	mask := stickerMaskKind(shapeMode)
-	return stickerEncodeStaticFile(inputPath, outputPath, filter, mask, sizeLimit, workDir)
+	budget := sizeLimit - saExifReserve()
+	if budget < sizeLimit/4 {
+		budget = sizeLimit / 4
+	}
+	return stickerEncodeStaticFile(inputPath, outputPath, filter, mask, stickerMaskBeforePad(shapeMode, isCrop, isStretch), budget, workDir)
 }
 
 // ─── Procesamiento animado ──────────────────────────────────────────────────
@@ -542,22 +546,27 @@ func stickersProcessAnimated(buffer []byte, mode string, isCrop, isReverse bool,
 	}
 	targetFps := stickersCalcTargetFps(mode, expectedFinalDuration, float64(sourceFps))
 
+	budget := sizeLimit - saExifReserve()
+	if budget < sizeLimit/4 {
+		budget = sizeLimit / 4
+	}
 	return stickerEncodeAnimatedFile(stickerAnimatedOptions{
-		InputPath:  inputPath,
-		OutputPath: outputPath,
-		FramesDir:  framesDir,
-		WorkDir:    workDir,
-		Filter:     stickerVisualFilter(isCrop, shapeMode, isStretch),
-		MaskKind:   stickerMaskKind(shapeMode),
-		FPS:        targetFps,
-		Start:      0,
-		Duration:   trimDuration,
-		Reverse:    isReverse,
-		Budget:     sizeLimit,
-		StartQ:     75,
-		MinQ:       0,
-		MaxQ:       100,
-		LowRatio:   0.85,
+		InputPath:     inputPath,
+		OutputPath:    outputPath,
+		FramesDir:     framesDir,
+		WorkDir:       workDir,
+		Filter:        stickerVisualFilter(isCrop, shapeMode, isStretch),
+		MaskKind:      stickerMaskKind(shapeMode),
+		MaskBeforePad: stickerMaskBeforePad(shapeMode, isCrop, isStretch),
+		FPS:           targetFps,
+		Start:         0,
+		Duration:      trimDuration,
+		Reverse:       isReverse,
+		Budget:        budget,
+		StartQ:        75,
+		MinQ:          20,
+		MaxQ:          100,
+		LowRatio:      0.85,
 	})
 }
 

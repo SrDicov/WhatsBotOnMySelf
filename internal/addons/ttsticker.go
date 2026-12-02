@@ -202,7 +202,7 @@ func (TTSticker) Handle(ctx *core.Context) error {
 		if len(final) == 0 || len(final) > limit {
 			return ttstFail(ctx, fmt.Errorf("sticker fuera del límite de peso"))
 		}
-		if err := ttstSendFn(ctx, stickersApplyExif(final), animated); err != nil {
+		if err := ttstSendFn(ctx, stickersApplyExif(final, limit), animated); err != nil {
 			return ttstFail(ctx, err)
 		}
 		sent++

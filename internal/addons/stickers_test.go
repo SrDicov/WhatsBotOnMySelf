@@ -1,6 +1,7 @@
 package addons
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -203,5 +204,36 @@ func TestStickerSweepEliminaRestosViejos(t *testing.T) {
 	}
 	if _, err := os.Stat(nuevo); err != nil {
 		t.Fatalf("el directorio reciente no debía eliminarse: %v", err)
+	}
+}
+
+func TestStickersEstaticoReservaExif(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg no disponible")
+	}
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "in.png")
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=512x512", "-frames:v", "1", imgPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := stickersProcessStatic(raw, false, "none", "", "exif", stickersStaticLimit, "png", false)
+	if err != nil {
+		t.Fatalf("stickersProcessStatic: %v", err)
+	}
+	if len(out) > stickersStaticLimit-saExifReserve() {
+		t.Fatalf("el WebP (%d) no reservó EXIF (presupuesto %d)", len(out), stickersStaticLimit-saExifReserve())
+	}
+	withExif := stickersApplyExif(out, stickersStaticLimit)
+	if len(withExif) > stickersStaticLimit {
+		t.Fatalf("el estático con EXIF (%d) supera %d", len(withExif), stickersStaticLimit)
+	}
+	if !bytes.Contains(withExif, []byte("EXIF")) || !bytes.Contains(withExif, []byte("sticker-pack-id")) {
+		t.Fatal("el EXIF no se inyectó")
 	}
 }

@@ -124,7 +124,7 @@ func TestSaCalcFPSAdaptativo(t *testing.T) {
 		}
 		anterior = actual
 	}
-	if saCalcFPS(0.5) != 20 || saCalcFPS(9) != 12 {
+	if saCalcFPS(0.5) != 20 || saCalcFPS(9) != 8 {
 		t.Fatalf("extremos inesperados: %d/%d", saCalcFPS(0.5), saCalcFPS(9))
 	}
 }
@@ -775,7 +775,7 @@ func TestSaCalcFPSMode(t *testing.T) {
 	for _, caso := range []struct {
 		dur  float64
 		want int
-	}{{1, 25}, {4, 20}, {9, 15}} {
+	}{{1, 25}, {4, 20}, {9, 10}} {
 		if got := saCalcFPSMode("fluid", caso.dur); got != caso.want {
 			t.Fatalf("modo fluid(%.1f)=%d, esperaba %d", caso.dur, got, caso.want)
 		}
@@ -1116,5 +1116,60 @@ func TestSaWebPBudget(t *testing.T) {
 	wantStatic := saStaticLimit - saExifReserve() - int(float64(saStaticLimit)*saSafetyMarginPct/100)
 	if staticLimit != saStaticLimit || staticBudget != wantStatic {
 		t.Fatalf("estático: presupuesto=%d límite=%d, esperaba %d/%d", staticBudget, staticLimit, wantStatic, saStaticLimit)
+	}
+}
+
+func TestSaBorderNoCuadradoEnmascaraAntesDelPad(t *testing.T) {
+	for _, bin := range []string{"ffmpeg", "dwebp"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s no disponible", bin)
+		}
+	}
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "in.png")
+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "testsrc2=size=320x180", "-frames:v", "1", imgPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("ffmpeg: %v %s", err, out)
+	}
+	raw, err := os.ReadFile(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := saPlanFor(false)
+	budget, finalLimit, err := saWebPBudget(plan, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	webp, err := saBuildWebP(&saVisual{Data: raw, Mimetype: "image/png"}, plan, saArgs{Shape: "border"}, 0, 5, budget, finalLimit)
+	if err != nil {
+		t.Fatalf("saBuildWebP: %v", err)
+	}
+	webpPath := filepath.Join(dir, "out.webp")
+	pngPath := filepath.Join(dir, "out.png")
+	if err := os.WriteFile(webpPath, webp, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("dwebp", "-quiet", webpPath, "-o", pngPath).CombinedOutput(); err != nil {
+		t.Fatalf("dwebp: %v %s", err, out)
+	}
+	f, err := os.Open(pngPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha := func(x, y int) uint32 { _, _, _, a := img.At(x, y).RGBA(); return a }
+	if img.Bounds().Dx() != 512 || img.Bounds().Dy() != 512 {
+		t.Fatalf("dimensiones %v", img.Bounds())
+	}
+	if alpha(0, 112) != 0 {
+		t.Fatalf("esquina superior izquierda visible debía ser transparente: %d", alpha(0, 112))
+	}
+	if alpha(256, 112) == 0 || alpha(256, 256) == 0 {
+		t.Fatal("centro de la franja visible debía ser opaco")
 	}
 }

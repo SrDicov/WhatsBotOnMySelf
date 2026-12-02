@@ -374,8 +374,10 @@ func saCalcFPS(duration float64) int {
 		return 20
 	case duration < 6.0:
 		return 16
-	default:
+	case duration < 8.0:
 		return 12
+	default:
+		return 8
 	}
 }
 
@@ -501,6 +503,10 @@ func saVisualFilter(a saArgs) string {
 
 func saVisualMask(a saArgs) string { return stickerMaskKind(a.Shape) }
 
+func saMaskBeforePad(a saArgs) bool {
+	return a.Shape == "border" && !a.Crop && !a.Stretch
+}
+
 // saNeedsVisualTransform indica si los flags exigen recodificar aunque el
 // sticker de entrada ya mida 512x512.
 func saNeedsVisualTransform(a saArgs) bool {
@@ -516,7 +522,7 @@ func saEncodeStaticWebP(inputPath, outputPath string, budget int, filter string)
 		return nil, err
 	}
 	defer stickerRemoveWorkDir(workDir)
-	return stickerEncodeStaticFile(inputPath, outputPath, filter, "", budget, workDir)
+	return stickerEncodeStaticFile(inputPath, outputPath, filter, "", false, budget, workDir)
 }
 
 // saEncodeAnimatedWebP extrae frames a fps adaptativo y los recodifica.
@@ -547,21 +553,22 @@ func saEncodeAnimatedWebPInWorkDir(inputPath, outputPath string, start, duration
 	fps := saCalcFPSMode(a.Mode, finalDuration)
 	lo, hi := saQualityRange(true)
 	return stickerEncodeAnimatedFile(stickerAnimatedOptions{
-		InputPath:  inputPath,
-		OutputPath: outputPath,
-		FramesDir:  filepath.Join(workDir, "frames"),
-		WorkDir:    workDir,
-		Filter:     saVisualFilter(a),
-		MaskKind:   saVisualMask(a),
-		FPS:        fps,
-		Start:      start,
-		Duration:   duration,
-		Reverse:    a.Reverse,
-		Budget:     budget,
-		StartQ:     75,
-		MinQ:       lo,
-		MaxQ:       hi,
-		LowRatio:   0.85,
+		InputPath:     inputPath,
+		OutputPath:    outputPath,
+		FramesDir:     filepath.Join(workDir, "frames"),
+		WorkDir:       workDir,
+		Filter:        saVisualFilter(a),
+		MaskKind:      saVisualMask(a),
+		MaskBeforePad: saMaskBeforePad(a),
+		FPS:           fps,
+		Start:         start,
+		Duration:      duration,
+		Reverse:       a.Reverse,
+		Budget:        budget,
+		StartQ:        75,
+		MinQ:          lo,
+		MaxQ:          hi,
+		LowRatio:      0.85,
 	})
 }
 
@@ -1270,7 +1277,7 @@ func saBuildWebPCore(v *saVisual, inputPath string, plan saPlan, args saArgs, st
 		}
 		webp, err = saEncodeAnimatedWebPInWorkDir(inputPath, outputPath, encStart, encDur, budget, args, workDir)
 	} else {
-		webp, err = stickerEncodeStaticFile(inputPath, outputPath, saVisualFilter(args), saVisualMask(args), budget, workDir)
+		webp, err = stickerEncodeStaticFile(inputPath, outputPath, saVisualFilter(args), saVisualMask(args), saMaskBeforePad(args), budget, workDir)
 	}
 	if err != nil {
 		return nil, err
@@ -1296,6 +1303,14 @@ func saWriteTempFile(dir, name string, data []byte) string {
 	return path
 }
 
+func saCanReuseSticker(v *saVisual, args saArgs, budget int) bool {
+	if v == nil || !v.IsSticker || saNeedsVisualTransform(args) || args.Reverse {
+		return false
+	}
+	w, h, ok := saWebPDims(v.Data)
+	return ok && w == saSize && h == saSize && len(v.Data) <= budget
+}
+
 // saBuildFromVisual ejecuta el pipeline completo con un solo workDir y una
 // sola escritura del medio visual.
 func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT bool, audioFromVideo bool, plan saPlan, args saArgs, start, duration, audioMax float64) ([]byte, []byte, uint32, error) {
@@ -1305,13 +1320,21 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 	}
 	defer stickerRemoveWorkDir(workDir)
 
+	if v != nil && len(v.Data) > 100*1024*1024 {
+		return nil, nil, 0, fmt.Errorf("el medio visual supera los 100 MB")
+	}
 	inputPath := ""
-	if v != nil {
-		ext := saMimeExt(v.Mimetype)
-		inputPath = filepath.Join(workDir, "in_visual."+ext)
-		if err := os.WriteFile(inputPath, v.Data, 0o600); err != nil {
-			return nil, nil, 0, err
+	writeVisual := func() error {
+		if inputPath != "" || v == nil {
+			return nil
 		}
+		ext := saMimeExt(v.Mimetype)
+		path := filepath.Join(workDir, "in_visual."+ext)
+		if err := os.WriteFile(path, v.Data, 0o600); err != nil {
+			return err
+		}
+		inputPath = path
+		return nil
 	}
 
 	var ogg []byte
@@ -1320,8 +1343,11 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 	case len(audio) > 0:
 		ogg, seconds, err = saPrepareAudioInDir(workDir, audio, audioSeconds, audioMax, start)
 	case audioFromVideo:
-		if v == nil || !v.IsVideo || inputPath == "" {
+		if v == nil || !v.IsVideo {
 			return nil, nil, 0, fmt.Errorf("falta el vídeo de origen del audio")
+		}
+		if err := writeVisual(); err != nil {
+			return nil, nil, 0, err
 		}
 		ogg, _, seconds, err = saAudioFromVideoPath(inputPath, start, audioMax, workDir)
 	default:
@@ -1334,6 +1360,11 @@ func saBuildFromVisual(v *saVisual, audio []byte, audioSeconds float64, audioPTT
 	budget, finalLimit, err := saWebPBudget(plan, len(ogg))
 	if err != nil {
 		return nil, nil, 0, err
+	}
+	if v != nil && !saCanReuseSticker(v, args, budget) {
+		if err := writeVisual(); err != nil {
+			return nil, nil, 0, err
+		}
 	}
 	webp, err := saBuildWebPCore(v, inputPath, plan, args, start, duration, budget, finalLimit, workDir)
 	if err != nil {

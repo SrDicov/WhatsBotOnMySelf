@@ -57,3 +57,6 @@ whatsbot
 whatsbot-*
 session.db
 session.db-*
+
+# video de pruebas local
+test-video/

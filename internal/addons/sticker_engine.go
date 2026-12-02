@@ -261,7 +261,23 @@ func stickerVisualFilter(isCrop bool, shapeMode string, isStretch bool) string {
 	if isCrop {
 		return "scale='max(512,iw*512/ih)':'max(512,ih*512/iw)',format=rgba,crop=512:512"
 	}
-	return "scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+	base := "scale=512:512:force_original_aspect_ratio=decrease,format=rgba"
+	if stickerMaskBeforePad(shapeMode, isCrop, isStretch) {
+		return base
+	}
+	return base + ",pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
+}
+
+func stickerMaskBeforePad(shapeMode string, isCrop, isStretch bool) bool {
+	return shapeMode == "border" && !isCrop && !isStretch
+}
+
+func stickerMaskGraph(base string, fps int, maskBeforePad bool) string {
+	mask := fmt.Sprintf("[1:v]format=gray,loop=-1:size=1:start=0,fps=%d[m]", fps)
+	if maskBeforePad {
+		return fmt.Sprintf("[0:v]%s[img];%s;[m][img]scale2ref[ms][im];[im][ms]alphamerge[am];[am]pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000[out]", base, mask)
+	}
+	return fmt.Sprintf("[0:v]%s[v];%s;[v][m]alphamerge[out]", base, mask)
 }
 
 // ─── Búsqueda de calidad acotada ───────────────────────────────────────────
@@ -317,7 +333,7 @@ func (s stickerQualitySearch) Run() ([]byte, error) {
 		return nil, err
 	}
 	if size <= s.Budget && (size >= targetLow || q >= s.Max) {
-		return os.ReadFile(s.OutputPath)
+		return best, nil
 	}
 
 	// Segundo punto: mitad del rango restante, para acotar la curva.
@@ -340,7 +356,7 @@ func (s stickerQualitySearch) Run() ([]byte, error) {
 		return nil, err
 	}
 	if size2 <= s.Budget && (size2 >= targetLow || q2 >= s.Max) {
-		return os.ReadFile(s.OutputPath)
+		return best, nil
 	}
 
 	// Tercer punto: interpolación logarítmica tamaño↔calidad.
@@ -357,7 +373,7 @@ func (s stickerQualitySearch) Run() ([]byte, error) {
 		return nil, err
 	}
 	if size3 <= s.Budget && (size3 >= targetLow || q3 >= s.Max) {
-		return os.ReadFile(s.OutputPath)
+		return best, nil
 	}
 
 	if best != nil {
@@ -415,7 +431,7 @@ func clampInt(v, lo, hi int) int {
 
 // ─── Codificación estática ─────────────────────────────────────────────────
 
-func stickerEncodeStaticFile(inputPath, outputPath, filter, maskKind string, budget int, workDir string) ([]byte, error) {
+func stickerEncodeStaticFile(inputPath, outputPath, filter, maskKind string, maskBeforePad bool, budget int, workDir string) ([]byte, error) {
 	maskPath := ""
 	if maskKind != "" {
 		var err error
@@ -432,16 +448,20 @@ func stickerEncodeStaticFile(inputPath, outputPath, filter, maskKind string, bud
 		Max:        100,
 		LowRatio:   0.88,
 	}
-	search.Encode = func(q int) error { return stickerEncodeStaticOnce(inputPath, outputPath, filter, maskPath, q) }
+	search.Encode = func(q int) error {
+		return stickerEncodeStaticOnce(inputPath, outputPath, filter, maskPath, maskBeforePad, q)
+	}
 	return search.Run()
 }
 
-func stickerEncodeStaticOnce(inputPath, outputPath, filter, maskPath string, q int) error {
+func stickerEncodeStaticOnce(inputPath, outputPath, filter, maskPath string, maskBeforePad bool, q int) error {
 	args := []string{"-y", "-err_detect", "ignore_err", "-i", inputPath}
 	if maskPath != "" {
-		args = append(args, "-i", maskPath,
-			"-filter_complex", fmt.Sprintf("[0:v]%s[v];[1:v]format=gray[m];[v][m]alphamerge[out]", filter),
-			"-map", "[out]")
+		graph := fmt.Sprintf("[0:v]%s[v];[1:v]format=gray[m];[v][m]alphamerge[out]", filter)
+		if maskBeforePad {
+			graph = fmt.Sprintf("[0:v]%s[img];[1:v]format=gray[m];[m][img]scale2ref[ms][im];[im][ms]alphamerge[am];[am]pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000[out]", filter)
+		}
+		args = append(args, "-i", maskPath, "-filter_complex", graph, "-map", "[out]")
 	} else {
 		args = append(args, "-vf", filter)
 	}
@@ -454,21 +474,22 @@ func stickerEncodeStaticOnce(inputPath, outputPath, filter, maskPath string, q i
 // ─── Codificación animada ──────────────────────────────────────────────────
 
 type stickerAnimatedOptions struct {
-	InputPath  string
-	OutputPath string
-	FramesDir  string
-	WorkDir    string
-	Filter     string
-	MaskKind   string
-	FPS        int
-	Start      float64
-	Duration   float64
-	Reverse    bool
-	Budget     int
-	StartQ     int
-	MinQ       int
-	MaxQ       int
-	LowRatio   float64
+	InputPath     string
+	OutputPath    string
+	FramesDir     string
+	WorkDir       string
+	Filter        string
+	MaskKind      string
+	MaskBeforePad bool
+	FPS           int
+	Start         float64
+	Duration      float64
+	Reverse       bool
+	Budget        int
+	StartQ        int
+	MinQ          int
+	MaxQ          int
+	LowRatio      float64
 }
 
 func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
@@ -500,7 +521,7 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		var encode func(q int) error
 		if opts.Reverse {
-			framesPattern, err := stickerExtractFrames(opts.InputPath, opts.FramesDir, opts.Filter, maskPath, fps, opts.Start, opts.Duration)
+			framesPattern, err := stickerExtractFrames(opts.InputPath, opts.FramesDir, opts.Filter, maskPath, opts.MaskBeforePad, fps, opts.Start, opts.Duration)
 			if err != nil {
 				return nil, err
 			}
@@ -514,7 +535,7 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 			_ = framesPattern
 		} else {
 			encode = func(q int) error {
-				return stickerEncodeAnimatedOnce(opts.InputPath, opts.OutputPath, opts.Filter, maskPath, fps, opts.Start, opts.Duration, q)
+				return stickerEncodeAnimatedOnce(opts.InputPath, opts.OutputPath, opts.Filter, maskPath, opts.MaskBeforePad, fps, opts.Start, opts.Duration, q)
 			}
 		}
 		search := stickerQualitySearch{
@@ -546,17 +567,18 @@ func stickerEncodeAnimatedFile(opts stickerAnimatedOptions) ([]byte, error) {
 	return nil, fmt.Errorf("no se pudo ajustar el sticker animado al tamaño permitido")
 }
 
-func stickerEncodeAnimatedOnce(inputPath, outputPath, filter, maskPath string, fps int, start, duration float64, q int) error {
+func stickerEncodeAnimatedOnce(inputPath, outputPath, filter, maskPath string, maskBeforePad bool, fps int, start, duration float64, q int) error {
 	args := []string{"-y", "-err_detect", "ignore_err"}
 	if start > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(start, 'f', -1, 64))
 	}
+	if strings.EqualFold(filepath.Ext(inputPath), ".webp") {
+		args = append(args, "-vcodec", "libwebp_anim")
+	}
 	args = append(args, "-i", inputPath)
 	vs := fmt.Sprintf("fps=%d,%s", fps, filter)
 	if maskPath != "" {
-		args = append(args, "-loop", "1", "-i", maskPath,
-			"-filter_complex", fmt.Sprintf("[0:v]%s[v];[1:v]format=gray[m];[v][m]alphamerge[out]", vs),
-			"-map", "[out]")
+		args = append(args, "-i", maskPath, "-filter_complex", stickerMaskGraph(vs, fps, maskBeforePad), "-map", "[out]")
 	} else {
 		args = append(args, "-vf", vs)
 	}
@@ -566,7 +588,7 @@ func stickerEncodeAnimatedOnce(inputPath, outputPath, filter, maskPath string, f
 	return stickerRunFFmpeg(args...)
 }
 
-func stickerExtractFrames(inputPath, framesDir, filter, maskPath string, fps int, start, duration float64) (string, error) {
+func stickerExtractFrames(inputPath, framesDir, filter, maskPath string, maskBeforePad bool, fps int, start, duration float64) (string, error) {
 	if err := os.RemoveAll(framesDir); err != nil {
 		return "", err
 	}
@@ -578,12 +600,13 @@ func stickerExtractFrames(inputPath, framesDir, filter, maskPath string, fps int
 	if start > 0 {
 		args = append(args, "-ss", strconv.FormatFloat(start, 'f', -1, 64))
 	}
+	if strings.EqualFold(filepath.Ext(inputPath), ".webp") {
+		args = append(args, "-vcodec", "libwebp_anim")
+	}
 	args = append(args, "-i", inputPath)
 	vs := fmt.Sprintf("fps=%d,%s", fps, filter)
 	if maskPath != "" {
-		args = append(args, "-loop", "1", "-i", maskPath,
-			"-filter_complex", fmt.Sprintf("[0:v]%s[v];[1:v]format=gray[m];[v][m]alphamerge[out]", vs),
-			"-map", "[out]")
+		args = append(args, "-i", maskPath, "-filter_complex", stickerMaskGraph(vs, fps, maskBeforePad), "-map", "[out]")
 	} else {
 		args = append(args, "-vf", vs)
 	}
