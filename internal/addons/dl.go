@@ -84,12 +84,20 @@ func (Dl) Handle(ctx *core.Context) error {
 	if errors.Is(err, errDLHTML) {
 		return (Ytdl{}).Handle(ctx)
 	}
+	if errors.Is(err, errDLTooBigSend) {
+		_ = ctx.React("✅")
+		return ctx.SendText("📦 El archivo es demasiado grande para enviarlo desde el VPS. Descárgalo directo:\n" + raw)
+	}
 	if err != nil {
 		_ = ctx.React("❌")
 		return ctx.SendText("❌ No pude descargar ese enlace: " + err.Error())
 	}
 	defer os.Remove(file.Path)
 
+	if file.Size > dlSendMaxBytes {
+		_ = ctx.React("✅")
+		return ctx.SendText("📦 El archivo pesa " + dlFmtBytes(file.Size) + " y no cabe en memoria para enviarlo. Descárgalo directo:\n" + raw)
+	}
 	data, err := os.ReadFile(file.Path)
 	if err != nil {
 		_ = ctx.React("❌")

@@ -315,7 +315,7 @@ func ytdlDownloadSelected(ctx *core.Context, svc *ytdlService, session *ytdlSess
 		return err
 	}
 
-	if budget, err := dlBudget(); err == nil && selected.SizeBytes > budget {
+	if budget, err := dlBudget(); err == nil && selected.SizeBytes > dlSendMaxBytes {
 		link, linkErr := svc.Client.ResolveURL(session.Info.WebpageURL, selected.FormatSpec, selected.IsAudio)
 		if linkErr == nil && link != "" {
 			_ = ctx.React("✅")
@@ -339,6 +339,14 @@ func ytdlDownloadSelected(ctx *core.Context, svc *ytdlService, session *ytdlSess
 	stat, err := os.Stat(downloaded)
 	if err != nil {
 		return ytdlDownloadError(ctx, err)
+	}
+	if stat.Size() > dlSendMaxBytes {
+		link, linkErr := svc.Client.ResolveURL(session.Info.WebpageURL, selected.FormatSpec, selected.IsAudio)
+		if linkErr == nil && link != "" {
+			_ = ctx.React("✅")
+			return ytdlReply(ctx, "📦 El archivo pesa "+dlFmtBytes(stat.Size())+" y no cabe en memoria para enviarlo. Descárgalo directo:\n"+link)
+		}
+		return ytdlDownloadError(ctx, fmt.Errorf("archivo de %s no enviable", dlFmtBytes(stat.Size())))
 	}
 	data, err := os.ReadFile(downloaded)
 	if err != nil {

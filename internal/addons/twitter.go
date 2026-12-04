@@ -492,7 +492,7 @@ func twitterSend(ctx *core.Context, tweet *twitterTweet, flags twitterFlags) err
 		}
 	}
 	for _, video := range videos {
-		limite := int64(twitterMaxVideo)
+		limite := dlSendMaxBytes
 		if budget, err := dlBudget(); err == nil && budget < limite {
 			limite = budget
 		}

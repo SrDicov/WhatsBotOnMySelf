@@ -117,3 +117,23 @@ func TestDlBudget(t *testing.T) {
 		t.Fatalf("presupuesto inesperado: %d", budget)
 	}
 }
+
+func TestDlDirectLimiteEnvio(t *testing.T) {
+	prevRoot := dlTempRootFn
+	prevSend := dlSendMaxBytes
+	dlTempRootFn = func() string { return t.TempDir() }
+	dlSendMaxBytes = 10
+	t.Cleanup(func() { dlTempRootFn = prevRoot; dlSendMaxBytes = prevSend })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write(make([]byte, 100))
+	}))
+	defer srv.Close()
+
+	_, err := dlDirect(srv.URL)
+	if err != errDLTooBigSend {
+		t.Fatalf("esperaba errDLTooBigSend, obtuve %v", err)
+	}
+}

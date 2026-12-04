@@ -21,12 +21,13 @@ const (
 	dlUserAgent = "Mozilla/5.0 (compatible; WhatsBotOnMySelf)"
 )
 
-var dlHardCapBytes = int64(250 * 1024 * 1024)
-
 var (
-	dlHTTP       = &http.Client{}
-	errDLHTML    = errors.New("la URL devuelve una página, no un archivo")
-	dlTempRootFn = func() string { return filepath.Join(os.TempDir(), "dl") }
+	dlHardCapBytes  = int64(2 * 1024 * 1024 * 1024)
+	dlSendMaxBytes  = int64(200 * 1024 * 1024)
+	dlHTTP          = &http.Client{}
+	errDLHTML       = errors.New("la URL devuelve una página, no un archivo")
+	dlTempRootFn    = func() string { return filepath.Join(os.TempDir(), "dl") }
+	errDLTooBigSend = errors.New("el archivo es demasiado grande para enviarlo")
 )
 
 type dlFile struct {
@@ -66,6 +67,9 @@ func dlBudget() (int64, error) {
 func dlFmtBytes(n int64) string {
 	if n <= 0 {
 		return "?"
+	}
+	if n >= 1024*1024*1024 {
+		return fmt.Sprintf("%.1f GB", float64(n)/(1024*1024*1024))
 	}
 	if n < 1024*1024 {
 		return fmt.Sprintf("%.0f KB", float64(n)/1024)
@@ -120,6 +124,9 @@ func dlDirect(rawURL string) (dlFile, error) {
 	}
 	if resp.ContentLength > budget {
 		return dlFile{}, fmt.Errorf("el archivo pesa %s y el límite es %s", dlFmtBytes(resp.ContentLength), dlFmtBytes(budget))
+	}
+	if resp.ContentLength > dlSendMaxBytes {
+		return dlFile{}, errDLTooBigSend
 	}
 
 	root := dlTempRootFn()
