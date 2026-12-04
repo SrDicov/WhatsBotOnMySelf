@@ -133,3 +133,15 @@ func TestQrJSLengthSurrogates(t *testing.T) {
 		t.Fatalf("qrJSLength(emoji)=%d", n)
 	}
 }
+
+func TestQrDecodeBufferInvalido(t *testing.T) {
+	if _, err := qrDecodeBuffer([]byte("no es una imagen")); err == nil {
+		t.Fatal("se esperaba error con datos que no son imagen")
+	}
+}
+
+func TestQrClean(t *testing.T) {
+	if got := qrClean("\x00hola\r\nmundo\r"); got != "hola\nmundo" {
+		t.Fatalf("qrClean=%q", got)
+	}
+}

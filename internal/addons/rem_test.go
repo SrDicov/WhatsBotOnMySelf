@@ -1,10 +1,13 @@
 package addons
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -46,22 +49,14 @@ func remSetup(t *testing.T) {
 	t.Helper()
 	core.SetRoot(t.TempDir())
 	prevNow := remNow
-	prevSchedule := remScheduleFn
 	remNow = func() time.Time {
 		return time.Date(2026, 6, 15, 12, 0, 0, 0, time.Local)
 	}
-	remScheduleFn = func(remItem) {}
 	t.Cleanup(func() {
 		remNow = prevNow
-		remScheduleFn = prevSchedule
 		remMu.Lock()
 		remState = remData{NextID: 1}
-		for id, tm := range remTimers {
-			if tm != nil {
-				tm.Stop()
-			}
-			delete(remTimers, id)
-		}
+		remClient = nil
 		remMu.Unlock()
 	})
 }
@@ -249,8 +244,8 @@ func TestRemComandoErrores(t *testing.T) {
 
 	noText := &remCapture{}
 	_ = (Rem{}).Handle(remNewCtx(noText, "444@s.whatsapp.net", "rem", "30m"))
-	if !strings.Contains(noText.texts[0], "Falta el texto del recordatorio") {
-		t.Fatalf("texto sin texto: %#v", noText.texts)
+	if len(noText.texts) != 1 || !strings.Contains(noText.texts[0], "¡Es hora de tu recordatorio!") {
+		t.Fatalf("texto por defecto inesperado: %#v", noText.texts)
 	}
 }
 
@@ -290,5 +285,73 @@ func TestRemCommands(t *testing.T) {
 	got := Rem{}.Commands()
 	if len(got) != 2 || got[0] != "rem" || got[1] != "recordar" {
 		t.Fatalf("comandos inesperados: %#v", got)
+	}
+}
+
+func TestRemParseHoraSinDosPuntos(t *testing.T) {
+	remSetup(t)
+	got, ok := remParseWhen("13 45 reunión")
+	if !ok || got.Text != "reunión" {
+		t.Fatalf("13 45 no parseado: %#v ok=%v", got, ok)
+	}
+	want := time.Date(2026, 6, 15, 13, 45, 0, 0, time.Local).UnixMilli()
+	if got.At != want {
+		t.Fatalf("13 45 At=%d esperaba %d", got.At, want)
+	}
+}
+
+func TestRemTickDespachaVencidos(t *testing.T) {
+	remSetup(t)
+	prev := remDeliver
+	var entregados []remItem
+	remDeliver = func(_ *whatsmeow.Client, item remItem, late bool) error {
+		entregados = append(entregados, item)
+		return nil
+	}
+	t.Cleanup(func() { remDeliver = prev })
+
+	now := remNow().UnixMilli()
+	remMu.Lock()
+	remState.NextID = 3
+	remState.Items = []remItem{
+		{ID: 1, Chat: "111@s.whatsapp.net", Text: "vencido", At: now - 1000},
+		{ID: 2, Chat: "111@s.whatsapp.net", Text: "futuro", At: now + 60000},
+	}
+	remMu.Unlock()
+
+	remTick()
+
+	if len(entregados) != 1 || entregados[0].Text != "vencido" {
+		t.Fatalf("entregados=%#v", entregados)
+	}
+	remMu.Lock()
+	pending := append([]remItem(nil), remState.Items...)
+	remMu.Unlock()
+	if len(pending) != 1 || pending[0].Text != "futuro" {
+		t.Fatalf("pendientes=%#v", pending)
+	}
+}
+
+func TestRemMigraAlarmasViejas(t *testing.T) {
+	remSetup(t)
+	legacyPath := core.DataPath("assets", "recordatorios.json")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `[{"id":"1","chatId":"1205@g.us","senderId":"111@s.whatsapp.net","isGroup":true,"targetTime":123456789,"message":"nota"}]`
+	if err := os.WriteFile(legacyPath, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	remLoadStore()
+
+	remMu.Lock()
+	items := append([]remItem(nil), remState.Items...)
+	remMu.Unlock()
+	if len(items) != 1 || items[0].Text != "nota" || items[0].Chat != "1205@g.us" || !items[0].IsGroup || items[0].Sender != "111@s.whatsapp.net" {
+		t.Fatalf("migración inesperada: %#v", items)
+	}
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("el archivo viejo debía renombrarse, err=%v", err)
 	}
 }

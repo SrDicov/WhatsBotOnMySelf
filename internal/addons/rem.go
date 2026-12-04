@@ -28,13 +28,17 @@ const (
 	remMaxText    = 500
 	remMaxPerChat = 50
 	remLateGrace  = int64(48 * 60 * 60 * 1000)
-	remChunkMS    = int64(1 << 30)
+	remLateNotify = int64(60 * 1000)
 )
+
+var remSchedulerEvery = time.Second
 
 // remItem replica un registro de assets/reminders.json.
 type remItem struct {
 	ID      int64  `json:"id"`
 	Chat    string `json:"chat"`
+	Sender  string `json:"sender,omitempty"`
+	IsGroup bool   `json:"isGroup,omitempty"`
 	Text    string `json:"text"`
 	At      int64  `json:"at"`
 	Created int64  `json:"created"`
@@ -46,12 +50,37 @@ type remData struct {
 }
 
 var (
-	remMu         sync.Mutex
-	remState      = remData{NextID: 1}
-	remTimers     = map[int64]*time.Timer{}
-	remClient     *whatsmeow.Client
-	remNow        = time.Now
-	remScheduleFn func(remItem)
+	remMu      sync.Mutex
+	remOnce    sync.Once
+	remState   = remData{NextID: 1}
+	remClient  *whatsmeow.Client
+	remNow     = time.Now
+	remDeliver = func(client *whatsmeow.Client, item remItem, late bool) error {
+		if client == nil {
+			return nil
+		}
+		text := "⏰ *Recordatorio:* " + item.Text
+		if late {
+			text += "\n_(atrasado " + remFmtDur(remNow().UnixMilli()-item.At) + ")_"
+		}
+		var mentions []types.JID
+		if item.IsGroup && item.Sender != "" {
+			text += "\n\n🔔 @" + wagoUserOf(item.Sender)
+			if jid, err := types.ParseJID(item.Sender); err == nil {
+				mentions = append(mentions, jid)
+			}
+		}
+		msg := core.TextMessage(text)
+		if len(mentions) > 0 {
+			msg = wagoTextWithMentions(text, mentions)
+		}
+		jid, err := types.ParseJID(item.Chat)
+		if err != nil {
+			return err
+		}
+		_, err = client.SendMessage(context.Background(), jid, msg)
+		return err
+	}
 )
 
 func remStorePath() string { return core.DataPath("assets", "reminders.json") }
@@ -67,6 +96,7 @@ func remLoadStore() {
 		if !os.IsNotExist(err) {
 			slog.Error("❌ [rem] store corrupto, iniciando vacío", "error", err)
 		}
+		remMigrateLegacyAlarms()
 		return
 	}
 
@@ -93,7 +123,9 @@ func remLoadStore() {
 					continue
 				}
 				created, _ := remToInt64(m["created"])
-				items = append(items, remItem{ID: id, Chat: chat, Text: text, At: at, Created: created})
+				sender, _ := m["sender"].(string)
+				isGroup, _ := m["isGroup"].(bool)
+				items = append(items, remItem{ID: id, Chat: chat, Sender: sender, IsGroup: isGroup, Text: text, At: at, Created: created})
 			}
 		}
 	} else if err != nil {
@@ -103,6 +135,67 @@ func remLoadStore() {
 	remMu.Lock()
 	remState = remData{NextID: nextID, Items: items}
 	remMu.Unlock()
+
+	remMigrateLegacyAlarms()
+}
+
+// remLegacyAlarmPath apunta al archivo del antiguo addon `.a`/`.alarma`.
+func remLegacyAlarmPath() string { return core.DataPath("assets", "recordatorios.json") }
+
+// remMigrateLegacyAlarms importa las alarmas del estado viejo una sola vez y
+// deja el archivo renombrado para no duplicarlas en el siguiente arranque.
+func remMigrateLegacyAlarms() {
+	path := remLegacyAlarmPath()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var legacy []struct {
+		ID         string `json:"id"`
+		ChatID     string `json:"chatId"`
+		SenderID   string `json:"senderId"`
+		IsGroup    bool   `json:"isGroup"`
+		TargetTime int64  `json:"targetTime"`
+		Message    string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		slog.Error("❌ [rem] alarmas viejas corruptas, se ignoran", "error", err)
+		_ = os.Rename(path, path+".migrated")
+		return
+	}
+
+	now := remNow().UnixMilli()
+	remMu.Lock()
+	added := 0
+	for _, old := range legacy {
+		if old.ChatID == "" || old.TargetTime <= 0 {
+			continue
+		}
+		text := strings.TrimSpace(old.Message)
+		if text == "" {
+			text = "¡Es hora de tu recordatorio!"
+		}
+		remState.Items = append(remState.Items, remItem{
+			ID:      remState.NextID,
+			Chat:    old.ChatID,
+			Sender:  old.SenderID,
+			IsGroup: old.IsGroup,
+			Text:    text,
+			At:      old.TargetTime,
+			Created: now,
+		})
+		remState.NextID++
+		added++
+	}
+	remMu.Unlock()
+
+	if added > 0 {
+		remSave()
+	}
+	if err := os.Rename(path, path+".migrated"); err != nil {
+		_ = os.Remove(path)
+	}
+	slog.Info("🔁 [rem] alarmas migradas al recordatorio unificado", "total", added)
 }
 
 func remToInt64(v any) (int64, bool) {
@@ -144,6 +237,7 @@ var (
 	remDayRe       = regexp.MustCompile(`(?i)^\s*(ma[ñn]ana|tmr|hoy|today)\b`)
 	remTimeRe      = regexp.MustCompile(`(?i)^\s*(\d{1,2}(?:[:.]\d{1,2})?\s*(?:am|pm)?)(?:\s+|$)`)
 	remTimePartsRe = regexp.MustCompile(`(?i)^(\d{1,2})(?:[:.](\d{1,2}))?(?:\s*(am|pm))?$`)
+	remSpaceTimeRe = regexp.MustCompile(`^\s*(\d{1,2})\s+(\d{1,2})(?:\s+|$)`)
 )
 
 type remWhen struct {
@@ -227,6 +321,20 @@ func remParseWhen(rawArgs string) (remWhen, bool) {
 			dayOffset = 1
 		}
 		rest = rest[dayMatch[1]:]
+	}
+
+	// Compatibilidad con `.a 13 45`: "HH MM texto" sin dos puntos.
+	if m := remSpaceTimeRe.FindStringSubmatchIndex(rest); m != nil {
+		hh, _ := strconv.Atoi(rest[m[2]:m[3]])
+		mm, _ := strconv.Atoi(rest[m[4]:m[5]])
+		if hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 {
+			now := remNow()
+			d := time.Date(now.Year(), now.Month(), now.Day(), hh, mm, 0, 0, now.Location()).AddDate(0, 0, dayOffset)
+			if dayOffset == 0 && d.UnixMilli() <= now.UnixMilli() {
+				d = d.AddDate(0, 0, 1)
+			}
+			return remWhen{At: d.UnixMilli(), Text: strings.TrimSpace(rest[m[1]:])}, true
+		}
 	}
 
 	timeLoc := remTimeRe.FindStringSubmatchIndex(rest)
@@ -345,7 +453,8 @@ const remHelp = `⏰ *Recordatorios*
 • ` + "`.rem 30m llamar a mamá`" + `
 • ` + "`.rem 2h tomar agua`" + `
 • ` + "`.rem 1h45m sacar la comida`" + `
-• ` + "`.rem 17:30 reunión`" + ` (si ya pasó → mañana)
+• ` + "`.rem 17:36 reunión`" + ` (hora fija; si ya pasó → mañana)
+• ` + "`.rem 13 45 formato viejo`" + ` (equivale a 13:45)
 • ` + "`.rem 9pm serie nueva`" + `
 • ` + "`.rem mañana 8am gym`" + `
 
@@ -354,82 +463,52 @@ const remHelp = `⏰ *Recordatorios*
 • ` + "`.rem del N`" + ` — borrar el #N
 • ` + "`.rem clear`" + ` — borrar todos`
 
-// ─── Programación y disparo ────────────────────────────────────────────────
+// ─── Scheduler único ───────────────────────────────────────────────────────
 
-func remSchedule(item remItem) {
-	if remScheduleFn != nil {
-		remScheduleFn(item)
-		return
-	}
+// remTick despacha los recordatorios vencidos. Lo llama un único scheduler
+// cada remSchedulerEvery; no existe un timer por recordatorio.
+func remTick() {
+	now := remNow().UnixMilli()
 
 	remMu.Lock()
-	if t, ok := remTimers[item.ID]; ok && t != nil {
-		t.Stop()
-	}
-	delay := item.At - remNow().UnixMilli()
-	if delay <= 0 {
-		delete(remTimers, item.ID)
-		remMu.Unlock()
-		remFire(item, false)
-		return
-	}
-	effective := delay
-	if effective > remChunkMS {
-		effective = remChunkMS
-	}
-	remTimers[item.ID] = time.AfterFunc(time.Duration(effective)*time.Millisecond, func() {
-		remMu.Lock()
-		delete(remTimers, item.ID)
-		remMu.Unlock()
-		if delay > remChunkMS {
-			remSchedule(item)
-			return
-		}
-		remFire(item, false)
-	})
-	remMu.Unlock()
-}
-
-func remFire(item remItem, late bool) {
-	remMu.Lock()
+	due := make([]remItem, 0)
 	kept := make([]remItem, 0, len(remState.Items))
 	for _, it := range remState.Items {
-		if it.ID != item.ID {
+		if it.At <= now {
+			due = append(due, it)
+		} else {
 			kept = append(kept, it)
 		}
 	}
-	remState.Items = kept
-	if t, ok := remTimers[item.ID]; ok && t != nil {
-		t.Stop()
+	if len(due) == 0 {
+		remMu.Unlock()
+		return
 	}
-	delete(remTimers, item.ID)
+	remState.Items = kept
 	client := remClient
 	remMu.Unlock()
 
 	remSave()
-	if client == nil {
-		return
-	}
-
-	text := "⏰ *Recordatorio:* " + item.Text
-	if late {
-		text += "\n_(atrasado " + remFmtDur(remNow().UnixMilli()-item.At) + ")_"
-	}
-	if err := remSend(client, item.Chat, text); err != nil {
-		slog.Error("❌ [rem] no se pudo entregar", "id", item.ID, "error", err)
+	for _, item := range due {
+		if now-item.At > remLateGrace {
+			continue
+		}
+		late := now-item.At > remLateNotify
+		if err := remDeliver(client, item, late); err != nil {
+			slog.Error("❌ [rem] no se pudo entregar", "id", item.ID, "error", err)
+		}
 	}
 }
 
-func remSend(client *whatsmeow.Client, chat, text string) error {
-	jid, err := types.ParseJID(chat)
-	if err != nil {
-		return err
+func remScheduler() {
+	ticker := time.NewTicker(remSchedulerEvery)
+	defer ticker.Stop()
+	for range ticker.C {
+		remTick()
 	}
-	_, err = client.SendMessage(context.Background(), jid, core.TextMessage(text))
-	return err
 }
 
-// remInit replica init(sock) de rem.js.
+// remInit carga el estado y arranca el único scheduler en segundo plano.
 func remInit(client *whatsmeow.Client, _ *store.Store) error {
 	remMu.Lock()
 	remClient = client
@@ -437,30 +516,12 @@ func remInit(client *whatsmeow.Client, _ *store.Store) error {
 
 	remLoadStore()
 
-	now := remNow().UnixMilli()
-	vivos := []remItem{}
-	late := []remItem{}
-
 	remMu.Lock()
-	for _, item := range remState.Items {
-		if item.At > now {
-			vivos = append(vivos, item)
-		} else if now-item.At < remLateGrace {
-			late = append(late, item)
-		}
-	}
-	remState.Items = vivos
 	n := len(remState.Items)
 	remMu.Unlock()
-
-	remSave()
-	for _, item := range vivos {
-		remSchedule(item)
-	}
-	for _, item := range late {
-		remFire(item, true)
-	}
 	slog.Info("⚙️ [rem] recordatorio(s) activo(s)", "total", n)
+
+	remOnce.Do(func() { go remScheduler() })
 	return nil
 }
 
@@ -498,7 +559,6 @@ func remHandle(ctx *core.Context) error {
 	}
 
 	sub := strings.ToLower(args[0])
-	remLoadStore()
 
 	switch {
 	case sub == "list" || sub == "ls":
@@ -564,10 +624,6 @@ func remDel(ctx *core.Context, jid string, args []string) error {
 		}
 	}
 	remState.Items = kept
-	if t, ok := remTimers[target.ID]; ok && t != nil {
-		t.Stop()
-	}
-	delete(remTimers, target.ID)
 	remMu.Unlock()
 	remSave()
 
@@ -578,14 +634,6 @@ func remDel(ctx *core.Context, jid string, args []string) error {
 func remClear(ctx *core.Context, jid string) error {
 	remMu.Lock()
 	before := len(remState.Items)
-	for _, it := range remState.Items {
-		if it.Chat == jid {
-			if t, ok := remTimers[it.ID]; ok && t != nil {
-				t.Stop()
-			}
-			delete(remTimers, it.ID)
-		}
-	}
 	kept := make([]remItem, 0, len(remState.Items))
 	for _, it := range remState.Items {
 		if it.Chat != jid {
@@ -617,8 +665,7 @@ func remCreate(ctx *core.Context, jid string, args []string) error {
 
 	text := remCut(parsed.Text, remMaxText)
 	if text == "" {
-		_ = ctx.React("⚠️")
-		return ctx.SendQuoted(core.TextMessage("❌ Falta el texto del recordatorio.\nEjemplo: `.rem 30m llamar a mamá`\n\n"+remHelp), ctx.Message)
+		text = "¡Es hora de tu recordatorio!"
 	}
 
 	delta := parsed.At - remNow().UnixMilli()
@@ -640,9 +687,17 @@ func remCreate(ctx *core.Context, jid string, args []string) error {
 		return ctx.SendQuoted(core.TextMessage("Límite alcanzado ("+strconv.Itoa(remMaxPerChat)+" por chat). Borra algunos con `.rem del N`."), ctx.Message)
 	}
 
+	sender := ""
+	isGroup := false
+	if ctx.Message != nil {
+		sender = ctx.SenderJID().String()
+		isGroup = wagoIsGroup(ctx)
+	}
 	item := remItem{
 		ID:      remState.NextID,
 		Chat:    jid,
+		Sender:  sender,
+		IsGroup: isGroup,
 		Text:    text,
 		At:      parsed.At,
 		Created: remNow().UnixMilli(),
@@ -651,7 +706,6 @@ func remCreate(ctx *core.Context, jid string, args []string) error {
 	remState.Items = append(remState.Items, item)
 	remMu.Unlock()
 	remSave()
-	remSchedule(item)
 
 	return ctx.SendQuoted(core.TextMessage("⏰ Anotado para "+remFmtDate(item.At)+" *(en "+remFmtDur(delta)+")*:\n\""+text+"\""), ctx.Message)
 }

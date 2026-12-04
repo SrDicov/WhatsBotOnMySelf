@@ -22,8 +22,12 @@ import (
 
 const (
 	qrMaxText       = 1000
-	qrMaxImageBytes = 8 * 1024 * 1024
+	qrMaxImageBytes = 16 * 1024 * 1024
+	qrMaxDecoded    = 1500
 )
+
+// qrScales replica las escalas que usaba `.scan` y añade la imagen original.
+var qrScales = []int{1200, 800, 1600, 2000, 600, 2400, 0}
 
 // qrEncode y qrDecode son inyectables para las pruebas.
 var qrEncode = func(text string) ([]byte, error) {
@@ -73,7 +77,7 @@ func (q Qr) Handle(ctx *core.Context) error {
 			if reactErr := ctx.React("⚠️"); reactErr != nil {
 				return reactErr
 			}
-			return ctx.Reply("❌ Imagen demasiado grande (máx 8MB).")
+			return ctx.Reply("❌ Imagen demasiado grande (máx 16MB).")
 		}
 
 		if reactErr := ctx.React("🔍"); reactErr != nil {
@@ -83,7 +87,8 @@ func (q Qr) Handle(ctx *core.Context) error {
 		if err != nil {
 			return qrFail(ctx, err)
 		}
-		if decoded == "" {
+		clean := qrClean(decoded)
+		if clean == "" {
 			if reactErr := ctx.React("❌"); reactErr != nil {
 				return reactErr
 			}
@@ -93,11 +98,10 @@ func (q Qr) Handle(ctx *core.Context) error {
 		if reactErr := ctx.React("✅"); reactErr != nil {
 			return reactErr
 		}
-		safe := decoded
-		if qrJSLength(safe) > 1500 {
-			safe = qrTruncate(safe, 1500) + "…"
+		if qrJSLength(clean) > qrMaxDecoded {
+			clean = qrTruncate(clean, qrMaxDecoded) + "…"
 		}
-		return ctx.Reply("🔓 *Contenido del QR:*\n\n" + safe)
+		return ctx.Reply("🔓 *Contenido del QR:*\n\n" + clean)
 	}
 
 	if qrJSLength(text) > qrMaxText {
@@ -133,23 +137,46 @@ func qrSourceImage(ctx *core.Context) ([]byte, bool, error) {
 	return nil, false, nil
 }
 
-// qrDecodeBuffer replica decodeQrFromBuffer: prueba varias escalas.
+// qrDecodeBuffer prueba varias escalas y una variante en grises para leer QR
+// pequeños, borrosos o con poco contraste (antes vivía en `.scan`).
 func qrDecodeBuffer(buffer []byte) (string, error) {
 	img, _, err := image.Decode(bytes.NewReader(buffer))
 	if err != nil {
 		return "", err
 	}
-	for _, width := range []int{800, 1200, 500, 1600} {
-		scaled := qrFitInside(img, width)
-		data, err := qrDecode(scaled)
-		if err != nil {
-			continue
+	for _, side := range qrScales {
+		candidate := img
+		if side > 0 {
+			candidate = qrFitInside(img, side)
 		}
-		if data != "" {
+		if data, err := qrDecode(candidate); err == nil && data != "" {
 			return data, nil
 		}
 	}
+	if data, err := qrDecode(qrGrayscale(img)); err == nil && data != "" {
+		return data, nil
+	}
 	return "", nil
+}
+
+// qrGrayscale convierte a gris conservando el tamaño original.
+func qrGrayscale(img image.Image) image.Image {
+	b := img.Bounds()
+	out := image.NewGray(b)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			out.Set(x, y, img.At(x, y))
+		}
+	}
+	return out
+}
+
+// qrClean normaliza saltos de línea y elimina bytes nulos antes de responder.
+func qrClean(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	text = strings.ReplaceAll(text, "\x00", "")
+	return strings.TrimSpace(text)
 }
 
 // qrFitInside replica resize({fit:'inside', withoutEnlargement:true}) sobre un
