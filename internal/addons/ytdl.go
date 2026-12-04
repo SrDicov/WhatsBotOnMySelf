@@ -21,7 +21,6 @@ import (
 )
 
 func init() {
-	core.Register(newYtdlAddon())
 	core.RegisterBackground("ytdl", ytdlInit)
 }
 
@@ -314,6 +313,17 @@ func ytdlDownloadSelected(ctx *core.Context, svc *ytdlService, session *ytdlSess
 	selected := session.Options[selection-1]
 	if err := ctx.React("⏳"); err != nil {
 		return err
+	}
+
+	if budget, err := dlBudget(); err == nil && selected.SizeBytes > budget {
+		link, linkErr := svc.Client.ResolveURL(session.Info.WebpageURL, selected.FormatSpec, selected.IsAudio)
+		if linkErr == nil && link != "" {
+			_ = ctx.React("✅")
+			return ytdlReply(ctx, "📦 El archivo pesa ~"+ytdlFmtSize(selected.SizeBytes)+" y el límite del servidor es "+dlFmtBytes(budget)+
+				".\nDescárgalo directo desde tu teléfono:\n"+link)
+		}
+		_ = ctx.React("❌")
+		return ytdlReply(ctx, "❌ El archivo pesa ~"+ytdlFmtSize(selected.SizeBytes)+" y no cabe en el servidor; tampoco pude obtener el enlace directo.")
 	}
 
 	tmpDir, err := svc.Client.MkdirTemp(svc.Client.TmpBase(), "dl-")

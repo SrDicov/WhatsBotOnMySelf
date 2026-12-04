@@ -676,3 +676,23 @@ func YtdlZipBytes(files map[string][]byte) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// ResolveURL obtiene el enlace directo de un formato sin descargarlo. Se usa
+// como fallback cuando el archivo no cabe en el VPS.
+func (c *ytdlClient) ResolveURL(rawURL, spec string, audio bool) (string, error) {
+	args := []string{"-g", "-f", spec, "--no-warnings", "--no-playlist"}
+	if audio {
+		args = append(args, "-x", "--audio-format", "mp3")
+	}
+	args = append(args, rawURL)
+	out, err := c.runWithFallback(args, ytdlExecOptions{UseCookies: true})
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			return s, nil
+		}
+	}
+	return "", fmt.Errorf("yt-dlp no devolvió un enlace directo")
+}

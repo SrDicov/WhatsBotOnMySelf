@@ -56,10 +56,8 @@ var twitterURLRe = regexp.MustCompile(`(?i)https?://(?:www\.|mobile\.)?(?:x\.com
 
 var twitterNameParamRe = regexp.MustCompile(`name=[a-zA-Z0-9_-]+`)
 
-// Twitter porta los comandos .x, .tw y .twitter.
+// Twitter porta los comandos .x, .tw y .twitter (ahora enrutados por .dl).
 type Twitter struct{}
-
-func init() { core.Register(Twitter{}) }
 
 func (Twitter) Commands() []string { return []string{"x", "tw", "twitter"} }
 func (Twitter) IsHeavy() bool      { return true }
@@ -494,8 +492,18 @@ func twitterSend(ctx *core.Context, tweet *twitterTweet, flags twitterFlags) err
 		}
 	}
 	for _, video := range videos {
-		data, err := twitterDownload(video.bestURL(), twitterMaxVideo)
-		if err != nil || len(data) == 0 {
+		limite := int64(twitterMaxVideo)
+		if budget, err := dlBudget(); err == nil && budget < limite {
+			limite = budget
+		}
+		data, err := twitterDownload(video.bestURL(), limite)
+		if err != nil {
+			if strings.Contains(err.Error(), "demasiado grande") {
+				_ = ctx.SendText("📦 El video supera el límite del servidor. Descárgalo directo desde tu teléfono:\n" + video.bestURL())
+			}
+			continue
+		}
+		if len(data) == 0 {
 			continue
 		}
 		esGIF := strings.Contains(strings.ToLower(video.Type), "gif")

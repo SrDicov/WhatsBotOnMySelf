@@ -22,7 +22,6 @@ func TestRegistroSinComandosDuplicados(t *testing.T) {
 	addons := []core.Addon{
 		Acortar{},
 		Add{},
-		Alarm{},
 		AudioEditor{},
 		Bal{},
 		Ban{},
@@ -70,7 +69,6 @@ func TestRegistroSinComandosDuplicados(t *testing.T) {
 		Resume{},
 		Rm{},
 		&saAddon{},
-		Scan{},
 		Server{},
 		Speed{},
 		Ss{},
@@ -82,12 +80,11 @@ func TestRegistroSinComandosDuplicados(t *testing.T) {
 		Trans{},
 		Ttt{},
 		TTSticker{},
-		Twitter{},
+		Dl{},
 		Unread{},
 		Unzip{},
 		Voz{},
 		Wallpaper{},
-		Ytdl{},
 	}
 
 	for _, addon := range addons {
@@ -124,7 +121,6 @@ func TestAddonsComandosUnicos(t *testing.T) {
 	}{
 		{"Acortar", Acortar{}},
 		{"Add", Add{}},
-		{"Alarm", Alarm{}},
 		{"AudioEditor", AudioEditor{}},
 		{"Bal", Bal{}},
 		{"Ban", Ban{}},
@@ -172,7 +168,6 @@ func TestAddonsComandosUnicos(t *testing.T) {
 		{"Resume", Resume{}},
 		{"Rm", Rm{}},
 		{"Sa", &saAddon{}},
-		{"Scan", Scan{}},
 		{"Server", Server{}},
 		{"Speed", Speed{}},
 		{"Ss", Ss{}},
@@ -184,12 +179,11 @@ func TestAddonsComandosUnicos(t *testing.T) {
 		{"Trans", Trans{}},
 		{"Ttt", Ttt{}},
 		{"TTSticker", TTSticker{}},
-		{"Twitter", Twitter{}},
+		{"Dl", Dl{}},
 		{"Unread", Unread{}},
 		{"Unzip", Unzip{}},
 		{"Voz", Voz{}},
 		{"Wallpaper", Wallpaper{}},
-		{"Ytdl", Ytdl{}},
 	}
 
 	for _, item := range addons {
@@ -215,7 +209,6 @@ func TestRegistroGlobalCompleto(t *testing.T) {
 	}{
 		{"Acortar", []string{"acortar", "short"}},
 		{"Add", []string{"add"}},
-		{"Alarm", []string{"a", "alarma"}},
 		{"AudioEditor", []string{"au"}},
 		{"Bal", []string{"bal"}},
 		{"Ban", []string{"ban"}},
@@ -262,7 +255,6 @@ func TestRegistroGlobalCompleto(t *testing.T) {
 		{"Resume", []string{"resu"}},
 		{"Rm", []string{"rm"}},
 		{"Sa", []string{"sa"}},
-		{"Scan", []string{"scan"}},
 		{"Server", []string{"server"}},
 		{"Speed", []string{"speed"}},
 		{"Ss", []string{"ss", "screenshot"}},
@@ -274,12 +266,11 @@ func TestRegistroGlobalCompleto(t *testing.T) {
 		{"Trans", []string{"tr", "tri"}},
 		{"Ttt", []string{"ttt"}},
 		{"TTSticker", []string{"ttst", "ttsticker", "tiktokst", "tkst"}},
-		{"Twitter", []string{"x", "tw", "twitter"}},
+		{"Dl", []string{"dl", "yt", "ytdl", "ytdlp", "youtube", "x", "tw", "twitter"}},
 		{"Unread", []string{"unread"}},
 		{"Unzip", []string{"unzip"}},
 		{"Voz", []string{"voz", "tts"}},
 		{"Wallpaper", []string{"wallpaper", "wp"}},
-		{"Ytdl", []string{"ytdl", "ytdlp", "yt", "youtube"}},
 	}
 	router := core.DefaultRouter()
 	RegisterAll(router)
